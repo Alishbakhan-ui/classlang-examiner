@@ -1,0 +1,13 @@
+marks lecture<> [
+    marks day := ask `Day number (1-3)?`$
+    quiz day [
+        option 1 => [ announce `Monday`$ ]
+        option 2 => [ announce `Tuesday`$ ]
+        option 3 => [ announce `Wednesday`$ ]
+        others   => [ announce `Not a class day`$ ]
+    ]
+    revise 2 times [
+        announce~ `SEE YOU TOMORROW`$
+    ]
+    answer 0$
+]

@@ -1,0 +1,17 @@
+# Settings for the ClassLang dashboard.
+# Streamlit reads this file when it is started from the ClassLang folder.
+
+[theme]
+base = "dark"
+primaryColor = "#14b8a6"               # teal
+backgroundColor = "#0b1220"            # dark navy
+secondaryBackgroundColor = "#131d31"   # boxes and inputs, a little lighter
+textColor = "#e2e8f0"
+font = "sans-serif"
+codeFont = "monospace"
+
+[client]
+toolbarMode = "minimal"                # hide the developer buttons at the top
+
+[browser]
+gatherUsageStats = false

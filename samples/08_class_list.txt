@@ -1,0 +1,10 @@
+marks lecture<> [
+    marks scores() := (45 : 88)$
+    admit<scores : 67>$
+    marks i := 0$
+    homework [
+        announce scores(i)$
+        i+++$
+    ] study i ?< length<scores>$
+    answer 0$
+]

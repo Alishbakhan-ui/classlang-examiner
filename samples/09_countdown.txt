@@ -1,0 +1,13 @@
+marks lecture<> [
+    roll i from 5 to 1 by --1 [
+        announce i$
+    ]
+    announce `Class starts!`$
+    marks attended := 0$
+    roll r from 1 to 30 by 2 [
+        promote attended$
+    ]
+    announce `Present: ` & attended$
+    announce `Average rounded: ` & round<66.7>$
+    answer 0$
+]

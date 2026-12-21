@@ -1,0 +1,10 @@
+marks lecture<> [
+    marks i := 1$
+    marks total := 0$
+    study i ?<= 5 [
+        total ++= i$
+        i+++$
+    ]
+    announce `Total: ` & total$
+    answer 0$
+]

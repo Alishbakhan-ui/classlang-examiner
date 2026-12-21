@@ -1,0 +1,2 @@
+streamlit>=1.68
+streamlit-ace     # the code editor with line numbers; optional

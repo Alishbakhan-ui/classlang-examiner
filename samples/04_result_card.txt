@@ -1,0 +1,15 @@
+marks lecture<> [
+    rule marks PASS := 50$
+    text name := ask `Student name?`$
+    marks score := ask `Marks?`$
+    status passed := score ?>= PASS$
+    test score ?>= 80 [
+        announce name & ` got an A`$
+    ] retest passed [
+        announce name & ` passed with grade ` & grade<score>$
+    ] otherwise [
+        announce name & ` failed`$
+    ]
+    report$
+    answer 0$
+]

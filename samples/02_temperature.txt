@@ -1,0 +1,12 @@
+decimal cToF<decimal c> [
+    answer c ** 9 // 5 ++ 32$
+]
+decimal fToC<decimal f> [
+    answer <f -- 32> ** 5 // 9$
+]
+marks lecture<> [
+    decimal temp := ask `Temperature in C?`$
+    announce `In F: ` & cToF<temp>$
+    announce `Back to C: ` & fToC<cToF<temp>>$
+    answer 0$
+]

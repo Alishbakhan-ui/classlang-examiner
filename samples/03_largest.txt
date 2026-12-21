@@ -1,0 +1,12 @@
+marks lecture<> [
+    marks scores() := (45 : 88 : 67 : 92 : 71)$
+    marks big := scores(0)$
+    roll i from 1 to length<scores> -- 1 [
+        test scores(i) ?> big [
+            big := scores(i)$
+        ]
+    ]
+    announce `Largest: ` & big$
+    announce `Check with topper: ` & topper<scores>$
+    answer 0$
+]

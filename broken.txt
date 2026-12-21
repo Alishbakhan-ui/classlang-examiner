@@ -1,0 +1,9 @@
+marks lecture<> [
+    marks x := 5
+    announce `Hi`;
+    anounce x$
+    test x ?> 3 [
+        announce `big`$
+    ]
+    marks y := 2 + 3$
+]

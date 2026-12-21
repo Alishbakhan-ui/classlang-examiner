@@ -1,0 +1,6 @@
+marks lecture<> [
+    text name := ask `Your name?`$
+    announce `Welcome to class, ` & name$
+    announce! `assalam o alaikum`$
+    answer 0$
+]

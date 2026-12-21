@@ -1,0 +1,10 @@
+marks lecture<> [
+    roll i from 1 to 10 [
+        test i %% 2 ?= 0 [
+            announce i & ` is even`$
+        ] otherwise [
+            announce i & ` is odd`$
+        ]
+    ]
+    answer 0$
+]
