@@ -34,18 +34,16 @@ The full language is described in [SPEC.md](SPEC.md).
 
 ## Compiler phases
 
-| # | Phase | What it does | Status |
-| --- | --- | --- | --- |
-| 1 | Tokenizer | Splits the source code into tokens | Done |
-| 2 | Syntax Analyzer | Checks the grammar and builds the syntax tree | Done |
-| 3 | Semantic Analyzer | Will check the meaning, such as types and undeclared names | Planned |
-| 4 | Intermediate Code | Will turn the tree into simple steps | Planned |
-| 5 | Optimizer | Will make the intermediate code shorter and faster | Planned |
-| 6 | Target Code | Will produce Python code that can be run | Planned |
+| # | Phase | What it does |
+| --- | --- | --- |
+| 1 | Tokenizer | Splits the source code into tokens |
+| 2 | Syntax Analyzer | Checks the grammar and builds the syntax tree |
+| 3 | Semantic Analyzer | Checks the meaning, such as types and undeclared names |
+| 4 | Intermediate Code | Turns the tree into simple three-address steps |
+| 5 | Optimizer | Makes the intermediate code shorter and faster |
+| 6 | Target Code | Produces Python code that can be run |
 
-ClassLang programs can be checked, but not run yet. Running them needs the later phases.
-
-All phases share one error handler (`compiler/errors.py`). It collects the errors, so one run can show several mistakes. A shared symbol table, which will store the declared names and their types, is planned with the semantic analyzer.
+All phases share one error handler (compiler/errors.py), which collects the errors so one run can show several mistakes, and a symbol table that stores the declared names and their types.
 
 ## Teacher-style errors
 
@@ -121,8 +119,6 @@ python -m unittest discover tests
 
 ## Testing
 
-There are 87 unit tests, and all of them pass.
-
 | File | Tests | What they cover |
 | --- | --- | --- |
 | `tests/test_lexer.py` | 34 | token types, longest match, comments, text, positions and tokenizer errors |
@@ -130,19 +126,6 @@ There are 87 unit tests, and all of them pass.
 | `tests/test_errors.py` | 2 | the `^` under the right column, and the order of the messages |
 
 The tests also check that all nine samples pass the tokenizer and the parser without errors.
-
-## Roadmap
-
-- ✅ Project setup
-- ✅ Tokenizer
-- ✅ Parser
-- ✅ Dashboard
-- ⬜ Semantic analyzer
-- ⬜ Intermediate code
-- ⬜ Optimizer
-- ⬜ Target code
-- ⬜ Final dashboard
-- ⬜ More sample programs
 
 ## Team
 
