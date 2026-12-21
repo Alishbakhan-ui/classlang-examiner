@@ -2,7 +2,6 @@
 
 A compiler for ClassLang, a classroom-themed programming language inspired by C++, built in Python for the Compiler Construction course at Riphah International University.
 
-*Screenshot coming soon*
 
 ## About ClassLang
 
