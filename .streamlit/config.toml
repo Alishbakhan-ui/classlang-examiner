@@ -1,12 +1,12 @@
 # Settings for the ClassLang dashboard.
 # Streamlit reads this file when it is started from the ClassLang folder.
 
-[theme]
-base = "dark"
-primaryColor = "#14b8a6"               # teal
-backgroundColor = "#0b1220"            # dark navy
-secondaryBackgroundColor = "#131d31"   # boxes and inputs, a little lighter
-textColor = "#e2e8f0"
+[theme]                                # the colours of the Notebook theme;
+base = "light"                         # dashboard/app.py changes them for Chalkboard
+primaryColor = "#2f69a6"               # notebook-line blue
+backgroundColor = "#e9edf2"
+secondaryBackgroundColor = "#eff1f4"
+textColor = "#1f2a3d"
 font = "sans-serif"
 codeFont = "monospace"
 
