@@ -34,7 +34,9 @@ from compiler.ast_nodes import (
 )
 from compiler.errors import ErrorHandler
 from compiler.grammar import ARROW, EPSILON, classlang_analysis
-from compiler.lexer import Lexer
+from compiler.lexer import (ACCEPTING, DEAD, END_CLASS, STATE_NAMES, TRANSITIONS, Lexer,
+                            char_name)
+from compiler.dfa import TOKEN_GROUPS, build_trie, edge_counts, trie_pairs   # Step 2B
 from compiler.ll1 import LL1Parser, input_text, show_token, stack_text
 from compiler.parser import Parser
 from compiler import lr                       # Step 3C: the LR parsers
@@ -347,6 +349,66 @@ CSS = """
 :is([class*="tree-fit"], [class*="graph-fit"], .st-key-callgraph) div:not([height]) > [data-testid="stGraphVizChart"] svg {
     max-width: 100%; height: auto; max-height: 70vh; max-height: 70svh; }
 [class*="-tree-"], [class*="-graph-"], .st-key-callgraph { align-items: center; }
+
+/* ----- The Lexical tab (Step 2B) ----- */
+/* Its sub-tabs sit inside the Output tab, like the Parser sub-tabs */
+.st-key-lexical-tabs, .st-key-lexical-tabs [data-testid="stTabs"],
+.st-key-lexical-tabs [data-testid="stTabs"] > div { flex: none; height: auto; }
+.st-key-lexical-tabs [data-testid="stTabPanel"] { overflow: visible; padding: 0.75rem 0 0; }
+.st-key-lexical-tabs [role="tablist"] { padding: 0; }
+/* DFA pictures: the state of this step, DEAD, faded and used arrows */
+.node.current ellipse { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2.5; }
+.node.accept.current ellipse:last-of-type { fill: none; }
+.node.current text { font-weight: 700; }
+.node.dead ellipse { fill: var(--red-bg); stroke: var(--red); stroke-width: 2; }
+.node.dead text { fill: var(--red); font-weight: 600; }
+.node.faded, .edge.faded { opacity: 0.3; }
+.edge.used path { stroke: var(--accent); stroke-width: 2; }
+.edge.used polygon { stroke: var(--accent); fill: var(--accent); }
+.edge.used text { fill: var(--accent); font-weight: 600; }
+.edge.dead path { stroke: var(--red); }
+.edge.dead polygon { stroke: var(--red); fill: var(--red); }
+.edge.dead text { fill: var(--red); font-weight: 600; }
+.legend .usedkey  { background: var(--accent-soft); border-color: var(--accent); }
+.legend .fadedkey { background: var(--n-program); border-color: var(--l-program); opacity: 0.35; }
+.legend .deadkey  { background: var(--red-bg); border-color: var(--red); }
+/* The characters of a token, and the sentence about the step */
+.dfasay { margin: 0.25rem 0 0.5rem; font-size: 0.875rem; }
+.dfasay code { font-family: var(--mono); background: var(--bar); padding: 0 0.25rem; border-radius: 3px; }
+.dfasay .bad { color: var(--red); }
+.chars { margin-bottom: 0.5rem; }
+.chars .cell { min-width: 1.75rem; padding: 0.125rem 0.375rem; }
+.chars .cell.ahead { color: var(--muted); }
+.chars .cell.now { border-color: var(--accent); background: var(--accent-soft); font-weight: 700; }
+.chars .cell.look { border-style: dashed; }
+/* The whole-code DFA and the trie are tall: Fit to screen fits only their width */
+:is(.st-key-whole-graph-fit, .st-key-trie-graph-fit) div:not([height]) > [data-testid="stGraphVizChart"] svg {
+    max-height: none; }
+/* Line-by-line: the line of code with the tokens underlined, then the walks */
+.codeline { font-family: var(--mono); white-space: pre; overflow-x: auto; line-height: 2;
+            padding: 0.375rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius);
+            background: var(--bar); }
+.codeline .tok { border-bottom: 2px solid var(--border); padding: 0 0.0625rem; }
+.codeline .tok.done { border-bottom-color: var(--muted); }
+.codeline .tok.now { border-bottom-color: var(--accent); background: var(--accent-soft); }
+.codeline .tok.ahead { color: var(--muted); }
+.codeline .tok.bad { border-bottom-color: var(--red); }
+.codeline .cur { outline: 2px solid var(--accent); border-radius: 2px; }
+.codeline .look { margin-left: 0.375rem; color: var(--muted); font-size: var(--small); }
+.dfapaths { display: flex; flex-direction: column; gap: 0.375rem; margin-top: 0.625rem; }
+.dfapath { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.375rem;
+           font-size: var(--small); }
+.dfapath .lex { font-family: var(--mono); font-weight: 700; min-width: 5rem; }
+.dfapath .st { border: 1px solid var(--l-program); background: var(--n-program); color: var(--text);
+               border-radius: 999px; padding: 0 0.5rem; white-space: nowrap; }
+.dfapath .st.acc { background: var(--n-expression); border-color: var(--l-expression);
+                   border-style: double; border-width: 3px; }
+.dfapath .st.dead { background: var(--red-bg); border-color: var(--red); color: var(--red); }
+.dfapath .ch { font-family: var(--mono); color: var(--muted); }
+.dfapath .ch::after { content: " →"; }
+.dfapath .ahead { opacity: 0.35; }
+.dfapath .now { outline: 2px solid var(--accent); outline-offset: 1px; color: var(--text); }
+.dfapath .type { font-weight: 600; }
 
 /* ----- The Parser tab (Step 3B) ----- */
 /* Its sub-tabs sit inside the Output tab, which already scrolls: they take
@@ -708,7 +770,7 @@ DFA_DOT = "digraph dfa {" + GRAPH_STYLE + """
     node [class=state, shape=circle, style=filled, width=0.9, fixedsize=true, fontsize=9];
     begin [class=begin, shape=point, width=0.12];
     START; NAME [label="IN NAME"]; NUM [label="IN\\nNUMBER"];
-    POINT [label="AFTER\\nPOINT"]; TEXT [label="IN TEXT"];
+    POINT [label="AFTER\\nPOINT"]; FRACTION [label="IN\\nFRACTION"]; TEXT [label="IN TEXT"];
     QUESTION [label="AFTER ?"]; PLUS [label="AFTER +"];
     COLON [label="AFTER :"]; EQUALS [label="AFTER ="];
 
@@ -728,8 +790,9 @@ DFA_DOT = "digraph dfa {" + GRAPH_STYLE + """
     NUM -> NUM [label="digit"];
     NUM -> A_NUM [label="other"];
     NUM -> POINT [label="."];
-    POINT -> POINT [label="digit"];
-    POINT -> A_NUM [label="other"];
+    POINT -> FRACTION [label="digit"];
+    FRACTION -> FRACTION [label="digit"];
+    FRACTION -> A_NUM [label="other"];
     START -> TEXT [label="`"];
     TEXT -> TEXT [label="not ` or new line"];
     TEXT -> A_TEXT [label="`"];
@@ -812,7 +875,8 @@ def compile_source():
         st.session_state.source = typed
     source = st.session_state.source
     errors = ErrorHandler(source)
-    tokens = Lexer(errors).run(source)
+    lexer = Lexer(errors, trace=True)      # Step 2B: also record every DFA walk
+    tokens = lexer.run(source)
     # trace=True records the trace for the Parser tab. The tree stays the same.
     parser = Parser(errors, trace=True)
     tree = parser.run(tokens)              # parse even after lexical errors
@@ -831,9 +895,12 @@ def compile_source():
     st.session_state.lr_expression = lr.first_expression(tokens, DEFAULT_EXPRESSION)
     for key in EXPRESSION_KEYS:
         st.session_state.pop(key, None)
+    # Step 2B: the DFA sub-tabs start again at the first token and line
+    for key in LEXICAL_KEYS:
+        st.session_state.pop(key, None)
     st.session_state.result = {
         "source": source, "tokens": tokens, "tree": tree, "errors": errors,
-        "parser": parser, "ll1": ll1, "ll1_errors": ll1_errors}
+        "parser": parser, "ll1": ll1, "ll1_errors": ll1_errors, "traces": lexer.traces}
 
 
 # ---------------------------------------------------------------------------
@@ -1854,15 +1921,11 @@ def explorer(programs):
 
 def output_tabs(result):
     """The tabs of the Output panel."""
-    tabs = st.tabs(["Tokens", "Parser", "Errors", "Symbol Table", "Intermediate Code",
-                    "Optimizer", "Target Code", "DFA", "Reference"])
+    tabs = st.tabs(["Lexical", "Parser", "Errors", "Symbol Table", "Intermediate Code",
+                    "Optimizer", "Target Code", "Reference"])
 
     with tabs[0]:
-        if result is None:
-            st.html(empty_box("No tokens yet", "Press Compile to see them."))
-        else:
-            st.html(token_counts(result["tokens"]))
-            st.html(token_table(result["tokens"]))
+        lexical_tabs(result)               # Step 2B: the tokens and the DFA
 
     with tabs[1]:
         parser_tabs(result)
@@ -1886,14 +1949,6 @@ def output_tabs(result):
             st.html(empty_box(name, f"Coming in Step {step}"))
 
     with tabs[7]:
-        with st.container(key="dfa"):
-            st.graphviz_chart(DFA_DOT)
-        st.caption("Double circles are accepting states. The + path is the same for "
-                   "- * / % and ^, but only + and - have a third form (INCDEC). "
-                   "\"Other\" means any other character, which is left for the next token. "
-                   "A finished name becomes TYPE or KEYWORD if it is a reserved word.")
-
-    with tabs[8]:
         # live=True searches while typing, without pressing Enter
         search = st.text_input("Search the reserved words", key="search", live=True,
                                placeholder="Search: a word, its C++ form or a category",
@@ -2796,6 +2851,448 @@ def return_type_banner():
             "function (<code class=\"inline\">marks add&lt;…&gt;</code>) first had to reduce "
             "<code class=\"inline\">ReturnType → Type</code>; which one it is shows only two "
             "tokens later. The language is the same: only the grammar's form changed.</div>")
+
+
+# ---------------------------------------------------------------------------
+# 4d. The Lexical tab (Step 2B): the tokenizer's DFA, token by token
+# ---------------------------------------------------------------------------
+LEXICAL_TABS = ["Tokens", "Token DFA", "Line-by-line DFA", "Whole-code DFA",
+                "Prefix-trie DFA", "General DFA"]
+# The one line under each sub-tab that says what it shows
+LEXICAL_HINTS = {
+    "Tokens": "Every token of the program. Choose one in the menu to watch the DFA read it.",
+    "Token DFA": "One token read by the DFA: q0 is START, each arrow reads one character, "
+                 "and a double circle is an accepting state.",
+    "Line-by-line DFA": "The tokens of one line, read one after the other, the way the "
+                        "tokenizer reads them.",
+    "Whole-code DFA": "The tokenizer's DFA, drawn from the table in lexer.py. The arrows this "
+                      "program used are highlighted with how often; the rest is faded.",
+    "Prefix-trie DFA": "Every different lexeme of the program in one prefix tree (trie): "
+                       "lexemes that start the same share their first states.",
+    "General DFA": "The tokenizer DFA in short form, as in SPEC.md: the + path stands for "
+                   "- * / % and ^ as well.",
+}
+PLAY_SECONDS = 0.7              # Play moves one step every 0.7 seconds
+LEXICAL_KEYS = ["tokdfa_pick", "tokdfa_step", "tokdfa_playing",
+                "linedfa_line", "linedfa_step", "linedfa_playing"]
+# Accepting states that share a name; the symbols they hold tell them apart
+STATE_DETAILS = {"COMPARE_OPEN": "?< ?>", "COMPARE": "?= ?! ?<= ?>=", "PLUS_PLUS": "++",
+                 "MINUS_MINUS": "--", "DOUBLE": "** // %%", "POWER": "^^",
+                 "ANNOUNCE_FORM": "announce!/~"}
+WHOLE_LEGEND = ('<div class="legend"><span><i class="program"></i>state</span>'
+                '<span><i class="expression"></i>accepting state (double circle)</span>'
+                '<span><i class="usedkey"></i>used by this program (× how often)</span>'
+                '<span><i class="fadedkey"></i>not used</span>'
+                '<span><i class="deadkey"></i>DEAD: a lexical error</span></div>')
+
+
+def lexical_tabs(result):
+    """The Lexical tab: the tokens, and the DFA that made them."""
+    with st.container(key="lexical-tabs"):
+        # key and on_change make the tabs remember the open one, so that the
+        # Tokens sub-tab can open the Token DFA sub-tab
+        tabs = st.tabs(LEXICAL_TABS, key="lexical_tab", on_change="rerun")
+        for tab, name in zip(tabs, LEXICAL_TABS):
+            with tab:
+                st.html(f'<p class="hint">{LEXICAL_HINTS[name]}</p>')
+                if name == "General DFA":
+                    general_dfa()                  # the same for every program
+                elif result is None:
+                    st.html(empty_box("Nothing to show yet", "Press Compile to tokenize the program."))
+                elif name == "Tokens":
+                    tokens_tab(result)
+                elif not result["traces"]:
+                    st.html(empty_box("No tokens", "The program is empty."))
+                elif name == "Token DFA":
+                    token_dfa_tab(result)
+                elif name == "Line-by-line DFA":
+                    line_dfa_tab(result)
+                elif name == "Whole-code DFA":
+                    whole_dfa_tab(result)
+                else:
+                    trie_tab(result)
+
+
+# ----- Small helpers ---------------------------------------------------------
+def shorten(text, width):
+    """Text of at most width characters, with … where it was cut."""
+    return text if len(text) <= width else text[:width - 1] + "…"
+
+
+def trace_label(trace):
+    """The menu text of one walk: 4:13  ?<=  COMPARE"""
+    lexeme = shorten(trace.lexeme, 30)
+    result = trace.token.type.value if trace.token is not None else "DEAD (lexical error)"
+    return f"{trace.line}:{trace.col}   {lexeme}   {result}"
+
+
+def state_label(state):
+    """A state's name on two lines (IN / NUMBER), plus its symbols if another
+    state has the same name. Ready for a DOT label."""
+    parts = STATE_NAMES[state].split(" ", 1)
+    if state in STATE_DETAILS:
+        parts.append(STATE_DETAILS[state])
+    return "\\n".join(dot_escape(part) for part in parts)
+
+
+def reset_walk(prefix):
+    """Another token or line was chosen: start again at step 0, not playing."""
+    st.session_state[f"{prefix}_step"] = 0
+    st.session_state[f"{prefix}_playing"] = False
+
+
+def open_in_token_dfa():
+    """The menu on the Tokens sub-tab: show the chosen token in Token DFA."""
+    choice = st.session_state.tokens_open
+    if choice is None:
+        return
+    st.session_state.tokdfa_pick = choice
+    reset_walk("tokdfa")
+    st.session_state.tokens_open = None            # the menu is empty again
+    st.session_state.lexical_tab = "Token DFA"     # open that sub-tab
+
+
+def current_char(trace, k):
+    """Which character step k looks at: (its index in the lexeme, or None)
+    and (the character after the lexeme, when the step only looks at it)."""
+    if k == 0:
+        return None, None
+    step = trace.steps[k - 1]
+    taken = sum(1 for s in trace.steps[:k - 1] if s.char_class not in (END_CLASS, ""))
+    if step.char_class not in (END_CLASS, ""):      # the step takes a character
+        return taken, None
+    if taken < len(trace.lexeme) and trace.lexeme[taken] == step.char:
+        return taken, None                         # stuck on a character of the lexeme
+    return None, step.char                         # it looks at the next character
+
+
+def step_sentence(trace, k):
+    """What happens at step k, in words."""
+    total = len(trace.steps)
+    if k == 0:
+        return (f'<p class="dfasay">Step 0 of {total}: the DFA is in <b>START</b>, '
+                "before the first character.</p>")
+    step = trace.steps[k - 1]
+    before, after = STATE_NAMES[step.source], STATE_NAMES[step.target]
+    seen = escape(char_name(step.char))
+    if step.target == DEAD:
+        text = (f"<b>{before}</b> has no arrow for <code>{seen}</code>, so the DFA goes to "
+                f'<b class="bad">DEAD</b>: {escape(trace.error)}')
+    elif step.char_class == END_CLASS:
+        text = (f"<code>{seen}</code> cannot go on in <b>{before}</b>: it is left for the "
+                f"next token, and the DFA moves to <b>{after}</b>.")
+    else:
+        text = f"<b>{before}</b> reads <code>{seen}</code> and moves to <b>{after}</b>."
+    if k == total and trace.token is not None:
+        kind = trace.token.type.value
+        text += f" The token is {kind} <code>{escape(trace.lexeme)}</code>."
+        if trace.steps[-1].target == "IDENTIFIER" and kind != "IDENTIFIER":
+            text += " (The name is a reserved word, so its type is " + kind + ".)"
+    return f'<p class="dfasay">Step {k} of {total}: {text}</p>'
+
+
+def char_strip(trace, k):
+    """The characters of the token as cells. The one step k reads is
+    highlighted; a character that is only looked at gets a dashed cell."""
+    index, look = current_char(trace, k)
+    taken = k if index is None else index
+    cells = ""
+    for i, char in enumerate(trace.lexeme):
+        look_class = "now" if i == index else "done" if i < taken else "ahead"
+        cells += f'<span class="cell {look_class}"><i>{escape(char_name(char))}</i></span>'
+    if look is not None:
+        cells += f'<span class="cell look now"><i>{escape(char_name(look))}</i></span>'
+    return f'<div class="tape chars">{cells}</div>'
+
+
+def dfa_step_by(prefix, amount, total):
+    """Prev and Next of a walk: one step, not past the ends."""
+    key = f"{prefix}_step"
+    st.session_state[key] = min(max(st.session_state.get(key, 0) + amount, 0), total)
+
+
+def start_playing(prefix, total):
+    """Play: from the start again if the walk is already at its end."""
+    if st.session_state.get(f"{prefix}_step", 0) >= total:
+        st.session_state[f"{prefix}_step"] = 0
+    st.session_state[f"{prefix}_playing"] = True
+    st.session_state[f"{prefix}_restart"] = True    # the timer needs a whole rerun
+
+
+def stop_playing(prefix):
+    """Pause."""
+    st.session_state[f"{prefix}_playing"] = False
+    st.session_state[f"{prefix}_restart"] = True
+
+
+def dfa_stepper(prefix, total, draw):
+    """Prev / slider / Next / Play over the steps 0 .. total of a walk, and
+    draw(k) to show step k. While playing, this part of the page (a fragment)
+    reruns by itself every PLAY_SECONDS and moves one step."""
+    key, playing = f"{prefix}_step", f"{prefix}_playing"
+    if st.session_state.get(key, 0) > total:
+        st.session_state[key] = 0
+    st.session_state.setdefault(key, 0)
+
+    @st.fragment(run_every=PLAY_SECONDS if st.session_state.get(playing) else None)
+    def player():
+        # Play and Pause change the timer, which only a whole rerun can do
+        if st.session_state.pop(f"{prefix}_restart", False):
+            st.rerun()
+        if st.session_state.get(playing):          # the timer ran out: one step on
+            if st.session_state[key] < total:
+                st.session_state[key] += 1
+            else:                                  # at the end: stop
+                st.session_state[playing] = False
+                st.rerun()
+        with st.container(key=f"{prefix}-stepper", horizontal=True, vertical_alignment="center"):
+            st.button("Prev", key=f"{prefix}_prev", icon=":material/chevron_left:",
+                      on_click=dfa_step_by, args=(prefix, -1, total))
+            if total > 0:
+                st.slider("Step", 0, total, key=key, label_visibility="collapsed")
+            st.button("Next", key=f"{prefix}_next", icon=":material/chevron_right:",
+                      on_click=dfa_step_by, args=(prefix, 1, total))
+            if st.session_state.get(playing):
+                st.button("Pause", key=f"{prefix}_pause", icon=":material/pause:",
+                          on_click=stop_playing, args=(prefix,))
+            else:
+                st.button("Play", key=f"{prefix}_play", icon=":material/play_arrow:",
+                          on_click=start_playing, args=(prefix, total))
+        draw(st.session_state[key])
+
+    player()
+
+
+def size_switch(key):
+    """Fit to screen / Actual size. Returns the container key ending."""
+    size = st.segmented_control("Size", ["Fit to screen", "Actual size"], default="Fit to screen",
+                                required=True, key=key, label_visibility="collapsed")
+    return "fit" if size == "Fit to screen" else "actual"
+
+
+# ----- 1. Tokens --------------------------------------------------------------
+def tokens_tab(result):
+    """The counts, a menu to open a token in Token DFA, and the table."""
+    traces = result["traces"]
+    st.html(token_counts(result["tokens"]))
+    if traces:
+        st.selectbox("Open a token in Token DFA", range(len(traces)), index=None,
+                     key="tokens_open", format_func=lambda i: trace_label(traces[i]),
+                     placeholder="Open a token in Token DFA…", on_change=open_in_token_dfa,
+                     icon=":material/account_tree:", label_visibility="collapsed")
+    st.html(token_table(result["tokens"]))
+
+
+# ----- 2. Token DFA -----------------------------------------------------------
+def token_dfa_tab(result):
+    """One token: its own small DFA, q0 -> q1 -> ... -> qN, step by step."""
+    traces = result["traces"]
+    if st.session_state.get("tokdfa_pick", 0) >= len(traces):
+        st.session_state.tokdfa_pick = 0
+    pick = st.selectbox("Token", range(len(traces)), key="tokdfa_pick",
+                        format_func=lambda i: trace_label(traces[i]),
+                        on_change=reset_walk, args=("tokdfa",), label_visibility="collapsed")
+    trace = traces[pick]
+
+    size = size_switch("tokdfa_size")              # a long text token is wide
+
+    def draw(k):
+        st.html(step_sentence(trace, k) + char_strip(trace, k))
+        with st.container(key=f"tokdfa-graph-{size}"):
+            st.graphviz_chart(token_dfa_dot(trace, k))
+
+    dfa_stepper("tokdfa", len(trace.steps), draw)
+
+
+def token_dfa_dot(trace, current):
+    """The walk as a chain q0 -> q1 -> ... Step current is highlighted: its
+    state is filled, the arrow to it is bold, and later ones are faded."""
+    lines = ["rankdir=LR; nodesep=0.3; ranksep=0.22;",
+             "node [shape=circle, style=filled, fixedsize=true, width=0.8, fontsize=8];",
+             "edge [fontsize=11];",
+             "begin [class=begin, shape=point, width=0.1]; begin -> q0;"]
+    for i in range(len(trace.steps) + 1):
+        state = "START" if i == 0 else trace.steps[i - 1].target
+        look = "dead" if state == DEAD else "accept" if state in ACCEPTING else "state"
+        shape = "doublecircle" if look == "accept" else "circle"
+        if i == current:
+            look += " current"
+        elif i > current:
+            look += " faded"
+        # q3 on top, the tokenizer's state under it
+        lines.append(f'q{i} [class="{look}", shape={shape}, label="q{i}\\n{state_label(state)}"];')
+    for i, step in enumerate(trace.steps, start=1):
+        look = "used" if i == current else "faded" if i > current else ""
+        if step.target == DEAD:
+            look += " dead"
+        lines.append(f'q{i - 1} -> q{i} [class="{look}", label="{dot_escape(step.label())}"];')
+    return "digraph token {" + GRAPH_STYLE + "\n".join(lines) + "}"
+
+
+# ----- 3. Line-by-line DFA ----------------------------------------------------
+def line_dfa_tab(result):
+    """One line: its code with the tokens underlined, and every walk below."""
+    traces = result["traces"]
+    source_lines = result["source"].split("\n")
+    numbers = sorted({trace.line for trace in traces})
+    if st.session_state.get("linedfa_line") not in numbers:
+        st.session_state.linedfa_line = numbers[0]
+    number = st.selectbox("Line", numbers, key="linedfa_line",
+                          format_func=lambda n: f"Line {n}:  {shorten(source_lines[n - 1].strip(), 60)}",
+                          on_change=reset_walk, args=("linedfa",), label_visibility="collapsed")
+    row = [trace for trace in traces if trace.line == number]
+    total = sum(len(trace.steps) for trace in row)
+
+    def draw(g):
+        st.html(line_html(source_lines[number - 1], row, g) + path_rows(row, g))
+
+    dfa_stepper("linedfa", total, draw)
+
+
+def locate(row, g):
+    """Step g of a whole line -> (which token, its own step k)."""
+    for i, trace in enumerate(row):
+        if g <= len(trace.steps):
+            return i, g
+        g -= len(trace.steps)
+    return len(row) - 1, len(row[-1].steps)
+
+
+def line_html(code, row, g):
+    """The line of code. The token being read is underlined in the accent
+    colour, with the character of this step outlined."""
+    now, k = locate(row, g)
+    index, look = current_char(row[now], k)
+    marks = {}                                   # column -> (token number, char index)
+    for t, trace in enumerate(row):
+        for c in range(len(trace.lexeme)):
+            marks[trace.col - 1 + c] = (t, c)
+    html = ""
+    for col, char in enumerate(code.rstrip("\r")):
+        if col not in marks:
+            html += escape(char)
+            continue
+        t, c = marks[col]
+        state = "done" if t < now else "now" if t == now else "ahead"
+        bad = " bad" if row[t].token is None else ""
+        here = " cur" if t == now and c == index else ""
+        html += f'<span class="tok {state}{bad}{here}">{escape(char)}</span>'
+    if look is not None:
+        html += f'<span class="cur look">{escape(char_name(look))}</span>'
+    return f'<div class="codeline">{html}</div>'
+
+
+def path_rows(row, g):
+    """Each token's walk as a row of states and characters. Steps not taken
+    yet are faded; the step of now is outlined."""
+    now, k = locate(row, g)
+    rows = ""
+    for t, trace in enumerate(row):
+        done = len(trace.steps) if t < now else k if t == now else 0
+        parts = f'<code class="lex">{escape(trace.lexeme)}</code><span class="st">START</span>'
+        for n, step in enumerate(trace.steps, start=1):
+            look = "" if n <= done else " ahead"
+            if t == now and n == k:
+                look = " now"
+            kind = " dead" if step.target == DEAD else " acc" if step.target in ACCEPTING else ""
+            parts += (f'<span class="ch{look}">{escape(step.label())}</span>'
+                      f'<span class="st{kind}{look}">{STATE_NAMES[step.target]}</span>')
+        result = trace.token.type.value if trace.token is not None else "lexical error"
+        parts += f'<span class="type{"" if done == len(trace.steps) else " ahead"}">= {result}</span>'
+        rows += f'<div class="dfapath">{parts}</div>'
+    return f'<div class="dfapaths">{rows}</div>'
+
+
+# ----- 4. Whole-code DFA ------------------------------------------------------
+def whole_dfa_tab(result):
+    """The full DFA of the table, with the counts of this program."""
+    used, dead = edge_counts(result["traces"])
+    arrows = sum(1 for row in TRANSITIONS if used[row])
+    st.html(f'<div class="count">{plural(sum(used.values()), "move")} over {arrows} of '
+            f'{len(TRANSITIONS)} arrows · {plural(sum(dead.values()), "lexical error")}</div>')
+    size = size_switch("whole_size")
+    st.html(WHOLE_LEGEND)
+    with st.container(key=f"whole-graph-{size}"):
+        st.graphviz_chart(whole_dfa_dot(used, dead))
+
+
+def whole_dfa_dot(used, dead):
+    """Every state and every row of TRANSITIONS. Used arrows are highlighted
+    with × how often; unused states and arrows are faded."""
+    lines = ["rankdir=LR; nodesep=0.12; ranksep=0.5;",
+             "node [shape=circle, style=filled, fixedsize=true, width=0.95, fontsize=8];",
+             'begin [class=begin, shape=point, width=0.12]; begin -> "START";']
+    visited = {"START"} | set(dead)
+    for source, _, target in used:
+        visited |= {source, target}
+    for state in STATE_NAMES:
+        if state == DEAD:
+            continue
+        look = "accept" if state in ACCEPTING else "state"
+        shape = "doublecircle" if look == "accept" else "circle"
+        faded = "" if state in visited else " faded"
+        lines.append(f'"{state}" [class="{look}{faded}", shape={shape}, label="{state_label(state)}"];')
+    for row in TRANSITIONS:
+        source, char_class, target = row
+        count = used[row]
+        label = char_class + (f"  ×{count}" if count else "")
+        lines.append(f'"{source}" -> "{target}" [class="{"used" if count else "faded"}", '
+                     f'label="{dot_escape(label)}"];')
+    if dead:                                   # the errors of this program
+        lines.append(f'"DEAD" [class="dead", label="DEAD\\n×{sum(dead.values())}"];')
+        for source, count in dead.items():
+            lines.append(f'"{source}" -> "DEAD" [class="dead", style=dashed, label="×{count}"];')
+    return "digraph whole {" + GRAPH_STYLE + "\n".join(lines) + "}"
+
+
+# ----- 5. Prefix-trie DFA -----------------------------------------------------
+def trie_tab(result):
+    """All different lexemes in one trie, with a filter by token group."""
+    with st.container(key="trie-controls", horizontal=True, vertical_alignment="center"):
+        groups = st.segmented_control("Token groups", list(TOKEN_GROUPS), selection_mode="multi",
+                                      default=list(TOKEN_GROUPS), key="trie_groups",
+                                      label_visibility="collapsed")
+        size = size_switch("trie_size")
+    pairs = trie_pairs(result["traces"], groups)
+    if not pairs:
+        st.html(empty_box("No lexemes", "Choose at least one token group above."))
+        return
+    trie = build_trie(pairs)
+    st.html(f'<div class="count">{plural(trie.size, "state")} · {len(trie.accepting)} accepting '
+            f'states = {plural(len(pairs), "different lexeme")}</div>')
+    with st.container(key=f"trie-graph-{size}"):
+        st.graphviz_chart(trie_dot(trie))
+
+
+def trie_dot(trie):
+    """S0 is the root; every arrow reads one character; a double circle ends a
+    lexeme and shows its token type."""
+    lines = ["rankdir=LR; nodesep=0.1; ranksep=0.28;",
+             "node [shape=circle, style=filled, fixedsize=true, width=0.42, fontsize=8];",
+             "begin [class=begin, shape=point, width=0.1]; begin -> S0;"]
+    for state in range(trie.size):
+        if state in trie.accepting:
+            lines.append(f'S{state} [class=accept, shape=doublecircle, fixedsize=false, margin=0.02, '
+                         f'fontsize=7, label="S{state}\\n{trie.accepting[state]}"];')
+        else:
+            lines.append(f'S{state} [class=state, label="S{state}"];')
+    for (state, char), target in trie.edges.items():
+        shown = "␣" if char == " " else char       # a space would be invisible
+        lines.append(f'S{state} -> S{target} [label="{dot_escape(shown)}"];')
+    return "digraph trie {" + GRAPH_STYLE + "\n".join(lines) + "}"
+
+
+# ----- 6. General DFA ---------------------------------------------------------
+def general_dfa():
+    """The short DFA diagram of SPEC.md."""
+    with st.container(key="dfa"):
+        st.graphviz_chart(DFA_DOT)
+    st.caption("Double circles are accepting states. The + path is the same for "
+               "- * / % and ^, but only + and - have a third form (INCDEC). "
+               "\"Other\" means any other character, which is left for the next token. "
+               "A finished name becomes TYPE or KEYWORD if it is a reserved word. "
+               "A character with no arrow leads to DEAD: a lexical error, such as 3. "
+               "with no digit after the point.")
 
 
 def toggle_focus():

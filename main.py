@@ -10,6 +10,8 @@ Usage:
                                                 also --lr0, --clr1 and --lalr1
     python main.py --lr expr "a ++ b ** c"      every bottom-up method on an expression
     python main.py --compare                    states and conflicts of every LR method
+    python main.py samples/07_sum.txt --dfa     the DFA path of every token (Step 2B)
+    python main.py samples/07_sum.txt --dfa 4   only the tokens of line 4
 
 Step 3: runs Phase 1 (the tokenizer) and Phase 2 (the syntax analyzer).
 Step 3B adds the textbook LL(1) analysis next to the real parser.
@@ -28,6 +30,7 @@ from compiler.grammar import EPSILON, classlang_analysis, rule_lines
 from compiler.ll1 import LL1Parser, input_text, stack_text, tree_lines
 from compiler import lr
 from compiler import op_precedence as op
+from compiler.dfa import path_text, trace_source
 
 # The samples folder next to this file, wherever the command is run from.
 SAMPLES_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples")
@@ -414,6 +417,32 @@ def show_compare():
           "states with the same core (as few states as LR(0)).")
 
 
+def show_dfa(filename, line=None):
+    """python main.py file --dfa [line]: the walk of every token through the
+    tokenizer's DFA, one token per line. With a line number, only that line."""
+    with open(filename, encoding="utf-8-sig") as f:
+        source = f.read()
+    tokens, traces, errors = trace_source(source)
+    if line is not None:
+        traces = [trace for trace in traces if trace.line == line]
+    heading(f"Tokenizer DFA: {filename}" + (f", line {line}" if line is not None else ""))
+    if not traces:
+        print("No tokens on this line.")
+        return
+    # The lexemes in one column, as wide as the longest one (at most 16)
+    width = min(max(len(trace.lexeme) for trace in traces), 16)
+    for trace in traces:
+        place = f"{trace.line}:{trace.col}"
+        text = f"  {place:<6} {trace.lexeme:<{width}}  {path_text(trace)}"
+        if trace.token is None:                     # a lexical error
+            text += f"   ({trace.error})"
+        elif trace.token.type.value != trace.steps[-1].target and \
+                trace.steps[-1].target == "IDENTIFIER":
+            text += f"   (reserved word: {trace.token.type.value})"
+        print(text)
+    print(f"\n{len(traces)} walks, {sum(t.token is None for t in traces)} lexical errors")
+
+
 def main():
     # Print in UTF-8, so the tree lines and text in any language can be shown.
     sys.stdout.reconfigure(encoding="utf-8")
@@ -428,6 +457,7 @@ def main():
         print("       python main.py <file> --ll1   or   python main.py --grammar")
         print("       python main.py <file> --lr0 / --slr1 / --clr1 / --lalr1")
         print('       python main.py --lr expr "a ++ b ** c"   or   python main.py --compare')
+        print("       python main.py <file> --dfa   or   python main.py <file> --dfa 4")
     elif sys.argv[1] == "--all":
         show_all()
     elif sys.argv[1] == "--grammar":
@@ -437,6 +467,15 @@ def main():
     elif sys.argv[1] == "--lr":
         # python main.py --lr expr "a ++ b ** c": the expression is the last word
         show_lr_expression(sys.argv[-1] if len(sys.argv) > 3 else "a ++ b ** c")
+    elif "--dfa" in sys.argv:
+        # main.py file --dfa [line]: the word after --dfa, if any, is the line
+        where = sys.argv.index("--dfa")
+        filename = [word for word in sys.argv[1:where]][0]
+        line = int(sys.argv[where + 1]) if len(sys.argv) > where + 1 else None
+        try:
+            show_dfa(filename, line)
+        except FileNotFoundError:
+            print(f"\nError: file not found: {filename}")
     elif any(flag in sys.argv for flag in LR_FLAGS):
         flag = next(flag for flag in sys.argv if flag in LR_FLAGS)
         filename = [word for word in sys.argv[1:] if word != flag][0]
