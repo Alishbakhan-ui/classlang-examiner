@@ -64,13 +64,19 @@ MAX_ROUNDS = 200
 # The usual form  Program -> TopItems MainFunction, TopItems -> TopItems TopItem | ε
 # can never be LL(1): after the last item TopItems -> ε must be chosen on
 # marks, but marks also starts one more item (marks x := 5$).
+#
+# Function writes its return types out (Type ... | free ...) instead of using a
+# helper rule ReturnType -> Type | free. The language is the same, but with the
+# helper the grammar is not LR(1): after Type the LR parser would have to decide
+# "reduce ReturnType -> Type" before it can see whether a declaration or a
+# function follows (see lr.py, return_type_conflict).
 ORIGINAL_GRAMMAR = """
 # ----- program and functions -----
 Program      -> TopItem Program | MainFunction
 TopItem      -> Declaration | Function
 MainFunction -> marks lecture < > Block
-Function     -> ReturnType IDENTIFIER < Params > Block | ReturnType IDENTIFIER < > Block
-ReturnType   -> Type | free
+Function     -> Type IDENTIFIER < Params > Block | Type IDENTIFIER < > Block
+              | free IDENTIFIER < Params > Block | free IDENTIFIER < > Block
 Params       -> Params : Param | Param
 Param        -> Type IDENTIFIER
 Type         -> marks | decimal | text | status
@@ -366,7 +372,7 @@ def substitute_hidden_prefixes(grammar, notes):
     Which of the two productions p and q gets its first symbol replaced:
       - if one starts with a terminal: the other one
       - if q's first symbol can come first in p's: p, so that both then start
-        with the same symbol (Type ... against ReturnType ...)
+        with the same symbol (B ... against A ..., when A can start with B)
       - otherwise p, the earlier one"""
     for _ in range(MAX_ROUNDS):
         overlap = find_overlap(grammar)

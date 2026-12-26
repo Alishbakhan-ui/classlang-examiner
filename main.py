@@ -6,9 +6,15 @@ Usage:
     python main.py --all                        one summary line for every sample
     python main.py samples/07_sum.txt --ll1     the LL(1) parser on one file (Step 3B)
     python main.py --grammar                    the grammar analysis (Step 3B)
+    python main.py samples/07_sum.txt --slr1    one LR method on one file (Step 3C);
+                                                also --lr0, --clr1 and --lalr1
+    python main.py --lr expr "a ++ b ** c"      every bottom-up method on an expression
+    python main.py --compare                    states and conflicts of every LR method
 
 Step 3: runs Phase 1 (the tokenizer) and Phase 2 (the syntax analyzer).
 Step 3B adds the textbook LL(1) analysis next to the real parser.
+Step 3C adds the textbook bottom-up parsers: LR(0), SLR(1), CLR(1), LALR(1)
+and operator precedence.
 """
 
 import os    # to list the files in samples/
@@ -19,7 +25,9 @@ from compiler.errors import ErrorHandler
 from compiler.lexer import Lexer
 from compiler.parser import Parser
 from compiler.grammar import EPSILON, classlang_analysis, rule_lines
-from compiler.ll1 import LL1Parser, input_text, stack_text
+from compiler.ll1 import LL1Parser, input_text, stack_text, tree_lines
+from compiler import lr
+from compiler import op_precedence as op
 
 # The samples folder next to this file, wherever the command is run from.
 SAMPLES_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples")
@@ -206,6 +214,206 @@ def show_ll1(filename):
         print(errors.format_message(result.error))
 
 
+# ---------------------------------------------------------------------------
+# Step 3C: the bottom-up parsers
+# ---------------------------------------------------------------------------
+# The command line flag of each LR method
+LR_FLAGS = {"--lr0": "LR(0)", "--slr1": "SLR(1)", "--clr1": "CLR(1)", "--lalr1": "LALR(1)"}
+MAX_CONFLICTS_SHOWN = 20
+
+
+def cut_left(text, width):
+    """Like cut, but keeps the end: the top of an LR stack is on the right."""
+    return text if len(text) <= width else "…" + text[-(width - 1):]
+
+
+def show_lr_summary(table):
+    """How many entries of each kind the ACTION and GOTO table has."""
+    actions = [a for cell in table.action.values() for a in cell]
+    shifts = sum(a[0] == "shift" for a in actions)
+    reduces = sum(a[0] == "reduce" for a in actions)
+    print(f"States: {len(table.states)}   terminals: {len(table.aug.terminals)}   "
+          f"non-terminals: {len(table.aug.nonterminals)}")
+    print(f"ACTION entries: {shifts} shift, {reduces} reduce, 1 accept   "
+          f"GOTO entries: {len(table.goto)}")
+
+
+def show_lr_conflicts(table):
+    """Every conflict (at most MAX_CONFLICTS_SHOWN), or that there is none."""
+    if not table.conflicts:
+        print(f"Conflicts: none, so the grammar is {table.method}.")
+        return
+    print(f"Conflicts: {len(table.conflicts)} (states {sorted(table.inadequate())})")
+    for conflict in table.conflicts[:MAX_CONFLICTS_SHOWN]:
+        print(f"  {conflict.text()}")
+    if len(table.conflicts) > MAX_CONFLICTS_SHOWN:
+        print(f"  ... and {len(table.conflicts) - MAX_CONFLICTS_SHOWN} more")
+    # The items of the first conflict states show why the method cannot decide
+    for state in sorted(table.inadequate())[:3]:
+        print(f"  Items of state {state}:")
+        for item, lookaheads in table.states[state].items():
+            print(f"      {lr.item_text(table.aug, item, lookaheads)}")
+
+
+def show_lalr_case(tables):
+    """The merge summary and the case of LALR(1)."""
+    lalr = tables["LALR(1)"]
+    merged = [group for group in lalr.merged if len(group) > 1]
+    print(f"Merged: {len(merged)} groups of CLR(1) states with the same core, e.g. "
+          + ", ".join("{" + ", ".join(map(str, g)) + "}" for g in merged[:4]))
+    print(lr.case_text(tables["CLR(1)"], lalr))
+
+
+def show_lr_steps(result, errors):
+    """The stack simulation, then Accepted or the error."""
+    if result.skipped:
+        print(result.skipped)
+        return
+    print(f"{'Step':>4} | {'Stack (states and symbols, the top on the right)':<50} | "
+          f"{'Input':<30} | Action")
+    print("-" * 5 + "+" + "-" * 52 + "+" + "-" * 32 + "+" + "-" * 30)
+    for step in result.steps:
+        print(f"{step.number:>4} | {cut_left(lr.stack_text(step.stack), 50):<50} | "
+              f"{cut(input_text(step.remaining, 6), 30):<30} | {step.action}")
+    print()
+    if result.accepted:
+        print(f"Accepted ({len(result.steps)} steps)")
+    else:
+        print("Rejected:")
+        print(errors.format_message(result.error))
+
+
+def show_lr(filename, method):
+    """python main.py <file> --slr1  (or --lr0, --clr1, --lalr1)"""
+    tables = lr.classlang_tables()
+    table = tables[method]
+    with open(filename, encoding="utf-8-sig") as f:
+        source = f.read()
+    errors = ErrorHandler(source)
+    tokens = Lexer(errors).run(source)
+
+    print(f"\nFile: {filename}")
+    heading(f"{method} on the whole ClassLang grammar (as written, before the LL(1) steps)")
+    print(f"{len(table.aug.productions)} productions, r0 = {table.aug.text(0)}")
+    show_lr_summary(table)
+    show_lr_conflicts(table)
+    if method == "LALR(1)":
+        show_lalr_case(tables)
+    heading(f"{method} stack simulation")
+    show_lr_steps(lr.LRParser(errors, table).run(tokens), errors)
+
+
+def show_expression_grammar(tables):
+    """The numbered augmented productions and the FOLLOW sets."""
+    aug = tables["SLR(1)"].aug
+    heading("Expression grammar (augmented)")
+    for number in range(len(aug.productions)):
+        print(f"  r{number:<3} {aug.text(number)}")
+    print("\nFOLLOW sets (SLR(1) reduces only on these):")
+    for name in aug.nonterminals:
+        print(f"  FOLLOW({name}) = {{ {' '.join(t for t in aug.terminals if t in aug.follow[name])} }}")
+
+
+def show_op_table():
+    """The operator precedence relation table, with short column names."""
+    table = op.relation_table()
+    names = {"IDENTIFIER": "id", "NUMBER": "num"}
+    short = [names.get(t, t) for t in op.TERMINALS]
+    print("      " + "".join(f"{s:>5}" for s in short))
+    for a, name in zip(op.TERMINALS, short):
+        row = "".join(f"{table.get((a, b), ''):>5}" for b in op.TERMINALS)
+        print(f"{name:>5} {row}")
+
+
+def show_lr_expression(text):
+    """python main.py --lr expr "a ++ b ** c" """
+    tables = lr.expression_tables()
+    print(f"\nExpression: {text}")
+    show_expression_grammar(tables)
+    accepted_tree = None
+    for method in lr.METHODS:
+        table = tables[method]
+        heading(f"{method}: {len(table.states)} states")
+        show_lr_conflicts(table)
+        if method == "LALR(1)":
+            show_lalr_case(tables)
+        result, errors = lr.parse_text(text, table)
+        show_lr_steps(result, errors)
+        if result.accepted:
+            accepted_tree = result.tree
+    if accepted_tree is not None:
+        heading("Parse tree (from the reductions)")
+        print("\n".join(tree_lines(accepted_tree)))
+
+    heading("Operator precedence: relations (rows: top of the stack, columns: the input)")
+    show_op_table()
+    functions = op.precedence_functions()
+    if functions:
+        f, g = functions
+        print("\nPrecedence functions:")
+        print("  a    " + " ".join(f"{t:>4}" for t in ["id", "num"] + op.TERMINALS[2:]))
+        print("  f(a) " + " ".join(f"{f[t]:>4}" for t in op.TERMINALS))
+        print("  g(a) " + " ".join(f"{g[t]:>4}" for t in op.TERMINALS))
+    else:
+        print("\nThere are no precedence functions: the graph has a cycle.")
+    tokens, errors = lr.tokens_of(text)
+    result = op.OperatorPrecedenceParser(errors).run(tokens)
+    heading("Operator precedence: stack method")
+    print(f"{'Step':>4} | {'Stack':<28} | {'Rel':^4} | {'Input':<24} | Action")
+    print("-" * 5 + "+" + "-" * 30 + "+" + "-" * 6 + "+" + "-" * 26 + "+" + "-" * 24)
+    for step in result.steps:
+        print(f"{step.number:>4} | {cut_left(' '.join(step.stack), 28):<28} | "
+              f"{step.relation:^4} | {cut(input_text(step.remaining), 24):<24} | {step.action}")
+    print()
+    print("Accepted" if result.accepted else errors.format_message(result.error))
+
+
+def compare_rows(tables, accepts):
+    """One line per method: method | states | conflicts | accepts"""
+    for method in lr.METHODS:
+        table = tables[method]
+        kinds = sorted({c.kind for c in table.conflicts})
+        conflicts = f"{len(table.conflicts)} ({', '.join(kinds)})" if kinds else "0"
+        print(f"  {method:<8} | {len(table.states):>6} | {conflicts:<20} | {accepts(method)}")
+
+
+def show_compare():
+    """python main.py --compare"""
+    header = f"  {'Method':<8} | {'States':>6} | {'Conflicts':<20} | Accepts"
+    line = "  " + "-" * 9 + "+" + "-" * 8 + "+" + "-" * 22 + "+" + "-" * 34
+
+    def expression_result(method):
+        counts = lr.expressions_accepted(method)
+        if counts is None:
+            return "not parsed: the table has conflicts"
+        return f"{counts[0]}/{counts[1]} classroom expressions"
+
+    def sample_result(method):
+        counts = lr.samples_accepted(method)
+        if counts is None:
+            return "not parsed: the table has conflicts"
+        return f"{'yes' if counts[0] == counts[1] else 'no'}: {counts[0]}/{counts[1]} samples"
+
+    heading("Expression grammar (E, T, F)")
+    print(header)
+    print(line)
+    compare_rows(lr.expression_tables(), expression_result)
+
+    heading("Full ClassLang grammar (as written in grammar.py)")
+    print(header)
+    print(line)
+    tables = lr.classlang_tables()
+    compare_rows(tables, sample_result)
+    print()
+    print(lr.case_text(tables["CLR(1)"], tables["LALR(1)"]))
+    for conflict in tables["CLR(1)"].conflicts:
+        print(f"CLR(1) conflict: {conflict.text()}")
+    print(f"Note: {lr.return_type_reason()}")
+    print("\nWhy they differ: LR(0) reduces on every token, SLR(1) only on FOLLOW, "
+          "CLR(1) only on the exact lookahead (more states), LALR(1) merges CLR(1) "
+          "states with the same core (as few states as LR(0)).")
+
+
 def main():
     # Print in UTF-8, so the tree lines and text in any language can be shown.
     sys.stdout.reconfigure(encoding="utf-8")
@@ -218,10 +426,24 @@ def main():
     if len(sys.argv) < 2:
         print("\nUsage: python main.py <file>   or   python main.py --all")
         print("       python main.py <file> --ll1   or   python main.py --grammar")
+        print("       python main.py <file> --lr0 / --slr1 / --clr1 / --lalr1")
+        print('       python main.py --lr expr "a ++ b ** c"   or   python main.py --compare')
     elif sys.argv[1] == "--all":
         show_all()
     elif sys.argv[1] == "--grammar":
         show_grammar()
+    elif sys.argv[1] == "--compare":
+        show_compare()
+    elif sys.argv[1] == "--lr":
+        # python main.py --lr expr "a ++ b ** c": the expression is the last word
+        show_lr_expression(sys.argv[-1] if len(sys.argv) > 3 else "a ++ b ** c")
+    elif any(flag in sys.argv for flag in LR_FLAGS):
+        flag = next(flag for flag in sys.argv if flag in LR_FLAGS)
+        filename = [word for word in sys.argv[1:] if word != flag][0]
+        try:
+            show_lr(filename, LR_FLAGS[flag])
+        except FileNotFoundError:
+            print(f"\nError: file not found: {filename}")
     elif "--ll1" in sys.argv:
         # the file is the word that is not --ll1:  main.py file --ll1
         filename = [word for word in sys.argv[1:] if word != "--ll1"][0]

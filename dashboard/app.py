@@ -37,6 +37,8 @@ from compiler.grammar import ARROW, EPSILON, classlang_analysis
 from compiler.lexer import Lexer
 from compiler.ll1 import LL1Parser, input_text, show_token, stack_text
 from compiler.parser import Parser
+from compiler import lr                       # Step 3C: the LR parsers
+from compiler import op_precedence as op      # Step 3C: operator precedence
 
 # The editor with line numbers is an extra package (see requirements.txt).
 # Without it the app still works, with a plain text box as the editor.
@@ -333,18 +335,18 @@ CSS = """
    the middle of the tree, and the browser starts there. (Not every browser
    knows this rule. The others start at the left.)
    :not([height]) means: not in fullscreen, where Streamlit sets the size. */
-:is(.st-key-tree-actual, .st-key-ll1-tree-actual) div:not([height]) > [data-testid="stGraphVizChart"] {
+:is([class*="tree-actual"], [class*="graph-actual"]) div:not([height]) > [data-testid="stGraphVizChart"] {
     display: grid; grid-template-columns: max-content; justify-content: safe center; }
-:is(.st-key-tree-actual, .st-key-ll1-tree-actual) div:not([height]) > [data-testid="stGraphVizChart"]::before {
+:is([class*="tree-actual"], [class*="graph-actual"]) div:not([height]) > [data-testid="stGraphVizChart"]::before {
     content: ""; width: min(300px, 100%); justify-self: center;
     scroll-initial-target: nearest; }
-:is(.st-key-tree-actual, .st-key-ll1-tree-actual) div:not([height]) > [data-testid="stGraphVizChart"] > *,
-:is(.st-key-tree-actual, .st-key-ll1-tree-actual) div:not([height]) > [data-testid="stGraphVizChart"]::before {
+:is([class*="tree-actual"], [class*="graph-actual"]) div:not([height]) > [data-testid="stGraphVizChart"] > *,
+:is([class*="tree-actual"], [class*="graph-actual"]) div:not([height]) > [data-testid="stGraphVizChart"]::before {
     grid-area: 1 / 1; }
 /* The parse tree on "Fit to screen": small enough to be seen in one piece */
-:is(.st-key-tree-fit, .st-key-ll1-tree-fit, .st-key-callgraph) div:not([height]) > [data-testid="stGraphVizChart"] svg {
+:is([class*="tree-fit"], [class*="graph-fit"], .st-key-callgraph) div:not([height]) > [data-testid="stGraphVizChart"] svg {
     max-width: 100%; height: auto; max-height: 70vh; max-height: 70svh; }
-[class*="st-key-ll1-tree-"], .st-key-callgraph { align-items: center; }
+[class*="-tree-"], [class*="-graph-"], .st-key-callgraph { align-items: center; }
 
 /* ----- The Parser tab (Step 3B) ----- */
 /* Its sub-tabs sit inside the Output tab, which already scrolls: they take
@@ -398,8 +400,9 @@ CSS = """
 .legend.names b { color: var(--keyword); font-family: var(--mono); }
 
 /* The rows of controls above a tree, the grammar and the table */
-:is(.st-key-rd-controls, .st-key-ll1-controls, .st-key-grammar-controls,
-    .st-key-table-controls) { flex-wrap: wrap; gap: 0.5rem 1rem; }
+div[class*="st-key-"]:is([class*="-controls"], [class*="-setup"]) { flex-wrap: wrap; gap: 0.5rem 1rem; }
+div[class*="st-key-"][class*="-setup"] [data-testid="stTextInput"] { flex: 1 1 14rem; min-width: 12rem; }
+div[class*="st-key-"][class*="-setup"] [data-testid="stTextInput"] input { font-family: var(--mono); }
 .st-key-grammar-controls [data-testid="stTextInput"] { flex: 1 1 14rem; min-width: 12rem; }
 [data-testid="stExpander"] summary p { font-size: 0.875rem; font-weight: 600; }
 
@@ -477,7 +480,10 @@ CSS = """
 .banner.good b { color: var(--green); }
 .banner.bad { border-color: var(--red); background: var(--red-bg); }
 .banner.bad b { color: var(--red); }
+.banner.note { border-color: var(--accent); }
+.banner.note b { color: var(--accent); }
 .banner code { display: block; font-family: var(--mono); font-size: var(--small); }
+.banner code.inline { display: inline; }
 
 /* The LL(1) table M: the top row and the first column stay in view */
 .mtable { border-collapse: separate; border-spacing: 0; font-size: var(--small);
@@ -496,6 +502,59 @@ CSS = """
 .used-key { padding: 0 0.375rem; border-radius: 3px; font-family: var(--mono); }
 .mtable td.conflict { background: var(--red-bg); color: var(--red); font-weight: 700; }
 
+/* Step 3C: the LR tables. Accept is green; GOTO starts after a thicker line;
+   the row name of a conflict state is red. */
+.mtable td.accept { color: var(--green); font-weight: 700;
+                    background: color-mix(in srgb, var(--green) 12%, var(--panel)); }
+.mtable .split { border-left: 2px solid var(--border); }
+.mtable th[scope="row"].bad { color: var(--red); }
+.optable td.rel-greater { color: var(--text); }
+.optable td.rel-equal { color: var(--accent); font-weight: 700; }
+
+/* The item sets as cards: as many side by side as fit */
+.lrstates { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+            gap: 0.5rem; align-items: start; }
+.lrstate { border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden;
+           background: var(--panel); font-size: var(--small); }
+.lrstate .head { display: flex; justify-content: space-between; align-items: baseline;
+                 gap: 0.5rem; background: var(--bar); padding: 0.25rem 0.625rem;
+                 border-bottom: 1px solid var(--border); }
+.lrstate .head b { font-family: var(--mono); }
+.lrstate .head span { color: var(--muted); text-align: right; }
+.lrstate .items { padding: 0.375rem 0.625rem; font-family: var(--mono); line-height: 1.6; }
+.lrstate .items div { padding-left: 2ch; text-indent: -2ch; overflow-wrap: anywhere; }
+.lrstate .items .closure { color: var(--muted); }
+.lrstate .items .done { font-weight: 700; }
+.lrstate .gotos { padding: 0.25rem 0.625rem 0.375rem; border-top: 1px dashed var(--border);
+                  color: var(--muted); font-family: var(--mono); overflow-wrap: anywhere; }
+.lrstate.bad { border-color: var(--red); }
+.lrstate.bad .head { background: var(--red-bg); }
+.lrstate.bad .head span { color: var(--red); font-weight: 600; }
+
+/* The GOTO graph */
+.node.lrstate path  { fill: var(--n-program); stroke: var(--l-program); }
+.node.lraccept path { fill: var(--n-literal); stroke: var(--l-literal); stroke-width: 2; }
+.node.lrbad path    { fill: var(--red-bg); stroke: var(--red); stroke-width: 2; }
+.legend .lrstate  { background: var(--n-program); border-color: var(--l-program); }
+.legend .lraccept { background: var(--n-literal); border-color: var(--l-literal); }
+.legend .lrbad    { background: var(--red-bg); border-color: var(--red); }
+
+/* The stack tape: symbol over state, popped cells crossed out, pushed ones highlighted */
+.tape { display: flex; flex-wrap: wrap; gap: 0.25rem; font-family: var(--mono); }
+.tape .cell { display: inline-flex; flex-direction: column; align-items: center;
+              min-width: 2.25rem; padding: 0 0.375rem; line-height: 1.35;
+              border: 1px solid var(--border); border-radius: 3px; }
+.tape .cell i { font-style: normal; }
+.tape .cell b { color: var(--muted); font-size: 0.75rem; }
+.tape .cell.top { border-color: var(--accent); }
+.tape .cell.gone { border-style: dashed; color: var(--muted); text-decoration: line-through; }
+.tape .cell.new { border-color: var(--accent); background: var(--accent-soft); }
+.tape .cell.new b { color: var(--accent); }
+.legend .cell-new { background: var(--accent-soft); border-color: var(--accent); }
+.compare td.bad { color: var(--red); font-weight: 600; }
+.compare td.good { color: var(--green); font-weight: 600; }
+.compare code { font-family: var(--mono); }
+
 /* The recursive descent trace: boxes in boxes, with a line for each level */
 .trace { font-family: var(--mono); font-size: var(--small); line-height: 1.55; overflow-x: auto;
          border: 1px solid var(--border); border-radius: var(--radius); padding: 0.375rem 0.5rem;
@@ -508,8 +567,8 @@ CSS = """
 .trace .tok code { color: var(--string); }
 
 /* The LL(1) stack: Prev, the slider and Next on one line, then the current step */
-.st-key-stepper { gap: 0.75rem; }
-.st-key-stepper [data-testid="stSlider"] { flex: 1 1 8rem; min-width: 8rem; }
+:is(.st-key-stepper, [class*="-stepper"]) { gap: 0.75rem; }
+:is(.st-key-stepper, [class*="-stepper"]) [data-testid="stSlider"] { flex: 1 1 8rem; min-width: 8rem; }
 .stepcard { display: grid; grid-template-columns: max-content 1fr; gap: 0.375rem 0.75rem;
             align-items: baseline; border: 1px solid var(--border); border-radius: var(--radius);
             padding: 0.625rem 0.75rem; font-size: var(--small); }
@@ -762,8 +821,15 @@ def compile_source():
     ll1_errors = ErrorHandler(source)
     ll1 = LL1Parser(ll1_errors).run(tokens)
     st.session_state.ll1_step = 1          # the stack table starts at step 1
-    # A new program has other statements: both trees show the whole program again
-    for key in ["rd_part", "ll1_part"]:
+    # A new program has other statements: every tree shows the whole program
+    # again, and every stack table starts at step 1
+    for prefix in ["rd", "ll1", "op"] + list(LR_PREFIXES.values()):
+        st.session_state.pop(f"{prefix}_part", None)
+        st.session_state.pop(f"{prefix}_full_part", None)    # the full-grammar LR tree
+        st.session_state.pop(f"{prefix}_step", None)
+    # Step 3C: the bottom-up tabs start with the first expression of the program
+    st.session_state.lr_expression = lr.first_expression(tokens, DEFAULT_EXPRESSION)
+    for key in EXPRESSION_KEYS:
         st.session_state.pop(key, None)
     st.session_state.result = {
         "source": source, "tokens": tokens, "tree": tree, "errors": errors,
@@ -1234,18 +1300,18 @@ def rd_view(node):
                     [rd_view(child) for child in node.children() if child is not None])
 
 
-def matched_nothing(node, analysis):
-    """True for ε, and for a rule of the LL(1) tree that only has ε below it."""
+def matched_nothing(node, nonterminals):
+    """True for ε, and for a rule of the tree that only has ε below it."""
     if node.symbol == EPSILON:
         return True
-    if node.symbol not in analysis.final or not node.children:
+    if node.symbol not in nonterminals or not node.children:
         return False
-    return all(matched_nothing(child, analysis) for child in node.children)
+    return all(matched_nothing(child, nonterminals) for child in node.children)
 
 
-def kept_children(node, analysis):
+def kept_children(node, nonterminals):
     """The children that Compact keeps: the ones that matched a token."""
-    return [child for child in node.children if not matched_nothing(child, analysis)]
+    return [child for child in node.children if not matched_nothing(child, nonterminals)]
 
 
 def chain_label(chain):
@@ -1260,13 +1326,15 @@ def chain_label(chain):
     return first, f"{ARROW} … {ARROW} {chain[-1]}"
 
 
-def ll1_view(node, analysis, compact):
-    """The LL(1) tree as ViewNodes. With compact, leave out ε and the rules
-    that matched nothing, and fold a chain of rules that each have only one
-    rule below them into one box: Expr → OrExpr → … → Primary."""
+def ll1_view(node, nonterminals, compact):
+    """A tree of grammar symbols (the LL(1) tree, and since Step 3C also the
+    LR and operator precedence trees) as ViewNodes. nonterminals: the rule
+    names of its grammar. With compact, leave out ε and the rules that matched
+    nothing, and fold a chain of rules that each have only one rule below them
+    into one box: Expr → OrExpr → … → Primary."""
     if node.symbol == EPSILON:
         return ViewNode(EPSILON, kind="group")
-    if node.symbol not in analysis.final:                    # a terminal
+    if node.symbol not in nonterminals:                      # a terminal
         if node.token is None:                               # not reached: after an error
             return ViewNode(node.symbol, kind="todo")
         detail = show_token(node.token) if node.token.value != node.symbol else ""
@@ -1275,16 +1343,16 @@ def ll1_view(node, analysis, compact):
         return ViewNode(node.symbol, kind="todo")
     if not compact:
         return ViewNode(node.symbol, kind="nonterminal",
-                        children=[ll1_view(child, analysis, False) for child in node.children])
+                        children=[ll1_view(child, nonterminals, False) for child in node.children])
     chain = [node.symbol]
-    kept = kept_children(node, analysis)
-    while len(kept) == 1 and kept[0].symbol in analysis.final and kept[0].children:
+    kept = kept_children(node, nonterminals)
+    while len(kept) == 1 and kept[0].symbol in nonterminals and kept[0].children:
         node = kept[0]                                       # go one rule down the chain
         chain.append(node.symbol)
-        kept = kept_children(node, analysis)
+        kept = kept_children(node, nonterminals)
     title, detail = chain_label(chain)
     return ViewNode(title, detail, "nonterminal",
-                    [ll1_view(child, analysis, True) for child in kept])
+                    [ll1_view(child, nonterminals, True) for child in kept])
 
 
 def view_dot(root):
@@ -1842,7 +1910,19 @@ def output_tabs(result):
 
 
 def parser_tabs(result):
-    """The Parser tab (Step 3B): the real parser and the textbook LL(1) analysis."""
+    """The Parser tab: a switch between the top-down parsers (Step 3B) and the
+    bottom-up parsers (Step 3C), then the sub-tabs of the one chosen."""
+    family = st.segmented_control("Parsers", ["Top-down", "Bottom-up"], default="Top-down",
+                                  required=True, key="parser_family",
+                                  label_visibility="collapsed")
+    if family == "Top-down":
+        top_down_tabs(result)
+    else:
+        bottom_up_tabs(result)
+
+
+def top_down_tabs(result):
+    """Step 3B: the real parser and the textbook LL(1) analysis."""
     analysis = classlang_analysis()            # the same for every program
     with st.container(key="parser-tabs"):
         tabs = st.tabs(["Recursive Descent", "Grammar", "FIRST / FOLLOW", "LL(1) Table",
@@ -1882,10 +1962,12 @@ def parser_tabs(result):
 
 def tree_viewer(prefix, choices, make_view, legend, extra=None):
     """A parse tree with its controls: which part, which view, which size.
-    prefix ("rd" or "ll1") keeps the keys of the two trees apart.
+    prefix ("rd", "ll1", "slr1" ...) keeps the keys of the trees apart.
     choices: (text, node) pairs, "Whole program" first.
     make_view turns the chosen node into a ViewNode tree.
     extra, if given, adds a control to the row (the Compact switch)."""
+    if st.session_state.get(f"{prefix}_part", 0) >= len(choices):
+        st.session_state[f"{prefix}_part"] = 0       # another program: fewer parts
     part = st.selectbox("Part of the program", range(len(choices)), key=f"{prefix}_part",
                         format_func=lambda i: choices[i][0])
     with st.container(key=f"{prefix}-controls", horizontal=True, vertical_alignment="center"):
@@ -1903,7 +1985,7 @@ def tree_viewer(prefix, choices, make_view, legend, extra=None):
     if view == "Picture":
         st.html(legend)
         # The CSS finds the tree by the key of its container
-        css = "tree" if prefix == "rd" else "ll1-tree"
+        css = "tree" if prefix == "rd" else f"{prefix}-tree"
         with st.container(key=f"{css}-fit" if size == "Fit to screen" else f"{css}-actual"):
             st.graphviz_chart(view_dot(tree))
     elif view == "Outline":
@@ -1972,6 +2054,7 @@ def grammar_tab(analysis, result):
                      expanded=True):
         st.html('<p class="hint">The EBNF of SPEC.md, written the textbook way: lists and '
                 "expression levels are left-recursive, options are two alternatives.</p>"
+                + return_type_banner()
                 + rules_box(rule_html(name, alts, nonterminals, on) for name, alts in shown))
 
     sections = [("2. Left recursion removal", analysis.recursion_notes, ""),
@@ -2043,7 +2126,8 @@ def ll1_tree_tab(analysis, result):
                        "rules with one child each into one box.")
 
     tree_viewer("ll1", [("Whole program", ll1.tree)] + statements,
-                lambda node: ll1_view(node, analysis, st.session_state.get("ll1_compact", True)),
+                lambda node: ll1_view(node, analysis.final,
+                                      st.session_state.get("ll1_compact", True)),
                 legend, extra=compact_switch)
 
 
@@ -2069,6 +2153,649 @@ def ll1_stack_tab(result):
             + step_rows(steps[low - 1:high], current))
     with st.expander(f"Show all {len(steps)} steps"):
         st.html('<div class="scrollbox" tabindex="0">' + step_rows(steps, current) + "</div>")
+
+
+# ---------------------------------------------------------------------------
+# 4c. The Parser tab, bottom-up (Step 3C)
+# ---------------------------------------------------------------------------
+# The key prefix of each LR sub-tab: the four tabs are drawn together, so
+# every widget needs its own key.
+LR_PREFIXES = {"LR(0)": "lr0", "SLR(1)": "slr1", "CLR(1)": "clr1", "LALR(1)": "lalr1"}
+GRAMMAR_CHOICES = ["Expression grammar", "Full ClassLang grammar"]
+DEFAULT_EXPRESSION = "a ++ b ** c"
+# The expression box of the four LR tabs and of Operator Precedence, and the
+# grammar switch of the four LR tabs. Each group always shows one value.
+EXPRESSION_KEYS = [f"{p}_expr" for p in LR_PREFIXES.values()] + ["op_expr"]
+GRAMMAR_KEYS = [f"{p}_grammar" for p in LR_PREFIXES.values()]
+MAX_STATE_CARDS = 24       # the full grammar has hundreds of states: show this many
+TABLE_PAGE = 100           # a big full table is shown 100 states at a time
+MAX_CONFLICTS_LISTED = 6   # the red banner lists this many conflicts
+# Why the four methods give different results, one line each
+WHY_METHODS = {
+    "LR(0)": "Reduces in every column, so a state with a finished item and a shift always conflicts.",
+    "SLR(1)": "The same states, but reduces only on FOLLOW(A): far fewer reduce entries.",
+    "CLR(1)": "Reduces only on the lookahead of the item itself: the most exact, and the most states.",
+    "LALR(1)": "CLR(1) lookaheads in LR(0)-sized states. Merging can only add reduce-reduce conflicts.",
+}
+LR_TREE_LEGEND = ('<div class="legend"><span><i class="nonterminal"></i>Non-terminals (reductions)</span>'
+                  '<span><i class="terminal"></i>Terminals (shifted tokens)</span>'
+                  '<span>ε  empty production</span></div>')
+OP_NAMES = {"IDENTIFIER": "id", "NUMBER": "num"}   # short column names
+
+
+def shared_value(keys, store, default):
+    """Before the widgets are drawn: every widget of the group gets the shared
+    value if it has none. The value itself lives in st.session_state[store],
+    which Streamlit keeps even while the Top-down tabs are shown."""
+    st.session_state.setdefault(store, default)
+    for key in keys:
+        st.session_state.setdefault(key, st.session_state[store])
+
+
+def copy_setting(changed, keys, store):
+    """A widget of a group changed: copy its value to the store and the others."""
+    value = st.session_state[changed]
+    st.session_state[store] = value
+    for key in keys:
+        st.session_state[key] = value
+
+
+def expression_input(key):
+    """The expression box. Returns the expression (the default when empty)."""
+    text = st.text_input("Expression", key=key, on_change=copy_setting,
+                         args=(key, EXPRESSION_KEYS, "lr_expression"),
+                         placeholder=DEFAULT_EXPRESSION,
+                         help="Names, numbers, ++ -- ** // %% and < >. Press Enter to parse.")
+    return text.strip() or DEFAULT_EXPRESSION
+
+
+def bottom_up_tabs(result):
+    """Step 3C: the four LR methods, operator precedence and the comparison."""
+    shared_value(GRAMMAR_KEYS, "lr_grammar", GRAMMAR_CHOICES[0])
+    shared_value(EXPRESSION_KEYS, "lr_expression", DEFAULT_EXPRESSION)
+    with st.container(key="parser-tabs"):
+        tabs = st.tabs(lr.METHODS + ["Operator Precedence", "Compare"])
+    for tab, method in zip(tabs, lr.METHODS):
+        with tab:
+            lr_tab(method, result)
+    with tabs[4]:
+        op_tab()
+    with tabs[5]:
+        compare_tab(result)
+
+
+def lr_parse(table, use_full, text, result):
+    """Run the shift-reduce parser on the program (full grammar) or on the
+    expression. Returns (LRResult, ErrorHandler); (None, None) before Compile."""
+    if not use_full:
+        return lr.parse_text(text, table)
+    if result is None:
+        return None, None
+    errors = ErrorHandler(result["source"])
+    return lr.LRParser(errors, table).run(result["tokens"]), errors
+
+
+def used_productions_of(run):
+    """The numbers of the productions the parser reduced by."""
+    if run is None:
+        return set()
+    return {int(m.group(1)) for step in run.steps
+            if (m := re.match(r"reduce by r(\d+)", step.action))}
+
+
+def lr_tab(method, result):
+    """One LR sub-tab: grammar, item sets, DFA, table, stack and tree."""
+    prefix = LR_PREFIXES[method]
+    with st.container(key=f"{prefix}-setup", horizontal=True, vertical_alignment="bottom"):
+        choice = st.segmented_control("Grammar", GRAMMAR_CHOICES, required=True,
+                                      key=f"{prefix}_grammar", on_change=copy_setting,
+                                      args=(f"{prefix}_grammar", GRAMMAR_KEYS, "lr_grammar"),
+                                      label_visibility="collapsed")
+        use_full = choice == GRAMMAR_CHOICES[1]
+        text = "" if use_full else expression_input(f"{prefix}_expr")
+    tables = lr.classlang_tables() if use_full else lr.expression_tables()
+    table = tables[method]
+    run, errors = lr_parse(table, use_full, text, result)
+
+    # Another expression, grammar or program: the stack table starts at step 1
+    signature = (choice, text, result["source"] if result else None)
+    if st.session_state.get(f"{prefix}_step_of") != signature:
+        st.session_state[f"{prefix}_step_of"] = signature
+        st.session_state.pop(f"{prefix}_step", None)
+
+    st.html(lr_banner(table, run, errors, use_full))
+    if method == "LALR(1)":
+        lalr_section(tables)
+    aug = table.aug
+    with st.expander(f"Augmented grammar · {plural(len(aug.productions), 'production')}",
+                     expanded=not use_full):
+        st.html(augmented_html(aug, used_productions_of(run))
+                + (follow_html(aug) if method == "SLR(1)" else ""))
+    with st.expander(f"Item sets · {plural(len(table.states), 'state')}", expanded=True):
+        if use_full:
+            state_search(table, prefix)
+        else:
+            st.html(item_cards(table, range(len(table.states))))
+    if not use_full:
+        with st.expander("GOTO graph: the DFA of the item sets", expanded=True):
+            size = st.segmented_control("Size", ["Fit to screen", "Actual size"],
+                                        default="Fit to screen", required=True,
+                                        key=f"{prefix}_graph_size", label_visibility="collapsed")
+            st.html(DFA_LEGEND)
+            look = "graph-fit" if size == "Fit to screen" else "graph-actual"
+            with st.container(key=f"{prefix}-{look}"):
+                st.graphviz_chart(goto_dot(table))
+    with st.expander("ACTION / GOTO table", expanded=True):
+        lr_table_section(table, run, prefix)
+    with st.expander("Stack simulation", expanded=True):
+        lr_stack_section(run, prefix, use_full)
+    with st.expander("Parse tree", expanded=True):
+        lr_tree_section(run, table, prefix, result, use_full)
+
+
+def lr_banner(table, run, errors, use_full):
+    """Red: the conflicts, and that parsing is skipped. Green: no conflicts,
+    with Accepted, or the error of a rejected program."""
+    if table.conflicts:
+        kinds = Counter(c.kind for c in table.conflicts)
+        kind_text = ", ".join(f"{count} {kind}" for kind, count in kinds.items())
+        listed = "".join(f"<code>{escape(c.text())}</code>"
+                         for c in table.conflicts[:MAX_CONFLICTS_LISTED])
+        if len(table.conflicts) > MAX_CONFLICTS_LISTED:
+            listed += f"<code>… and {len(table.conflicts) - MAX_CONFLICTS_LISTED} more</code>"
+        states = plural(len(table.inadequate()), "state")
+        return (f'<div class="banner bad"><b>✗ {plural(len(table.conflicts), "conflict")}</b>'
+                f"{kind_text} in {states} (marked red below). The grammar is not "
+                f"{table.method}, so parsing is skipped.{listed}</div>")
+    good = (f'<div class="banner good"><b>✓ 0 conflicts</b>The grammar is {table.method}: '
+            "every cell of the table has at most one action.")
+    if run is None:
+        return good + " Press Compile to parse the program in the editor.</div>"
+    if run.accepted:
+        what = "The program" if use_full else "The expression"
+        return good + f" {what} is accepted in {plural(len(run.steps), 'step')}.</div>"
+    return good + "</div>" + issue_box(errors, run.error)
+
+
+def lalr_section(tables):
+    """LALR(1): the case banner and the merge table."""
+    clr, lalr = tables["CLR(1)"], tables["LALR(1)"]
+    look = "bad" if lalr.case == 3 else "good"
+    sentence = lr.case_text(clr, lalr).split(": ", 1)[1]      # without "Case n: "
+    st.html(f'<div class="banner {look}"><b>Case {lalr.case}</b>{escape(sentence)}</div>')
+    groups = [(i, g) for i, g in enumerate(lalr.merged) if len(g) > 1]
+    with st.expander(f"Merge table · {plural(len(groups), 'merged state')}",
+                     expanded=len(groups) <= 20):
+        rows = ""
+        for i, group in groups:
+            core = "<br>".join(escape(lr.item_text(lalr.aug, item))
+                               for item in lalr.states[i] if lr.is_kernel(item))
+            rows += (f'<tr><td class="num">I{i}</td>'
+                     f'<td class="code">{", ".join(f"I{n}" for n in group)}</td>'
+                     f'<td class="code">{core}</td></tr>')
+        st.html('<p class="hint">CLR(1) states with the same items (the same core) become one '
+                "LALR(1) state; their lookaheads are joined.</p>"
+                '<div class="scrollbox" tabindex="0"><table class="grid">'
+                '<thead><tr><th class="num">LALR(1)</th><th>CLR(1) states merged</th>'
+                f"<th>Core (kernel items)</th></tr></thead><tbody>{rows}</tbody></table></div>")
+
+
+def augmented_html(aug, used):
+    """The numbered productions, r0 = S' → S first. Used ones highlighted."""
+    rows = [rule_html(name, [list(symbols)], aug.rules, False, number=f"r{n}", used=n in used)
+            for n, (name, symbols) in enumerate(aug.productions)]
+    hint = ('<p class="hint">r0 is the new start rule. A highlighted rule was used in a '
+            "reduction.</p>" if used else "")
+    return hint + rules_box(rows)
+
+
+def follow_html(aug):
+    """SLR(1): the FOLLOW sets, the only columns where it reduces."""
+    rows = "".join(
+        f'<tr><td class="code">{escape(name)}</td><td class="code">'
+        f'{escape(" ".join(t for t in aug.terminals if t in aug.follow[name]))}</td></tr>'
+        for name in aug.nonterminals)
+    return ('<p class="hint">SLR(1) puts reduce by A → α only in the columns of FOLLOW(A):</p>'
+            '<div class="scrollbox" tabindex="0"><table class="grid"><thead><tr>'
+            f"<th>Non-terminal</th><th>FOLLOW</th></tr></thead><tbody>{rows}</tbody></table></div>")
+
+
+def item_cards(table, numbers):
+    """One card per state: its items (kernel first, closure items quieter,
+    finished items in bold), its GOTO moves, and in red its conflicts."""
+    aug = table.aug
+    cards = ""
+    for i in numbers:
+        state = table.states[i]
+        lines = ""
+        for item, lookaheads in state.items():
+            look = "kernel" if lr.is_kernel(item) else "closure"
+            if lr.next_symbol(aug, item) is None:
+                look += " done"                          # A → α · : a reduce item
+            lines += f'<div class="{look}">{escape(lr.item_text(aug, item, lookaheads))}</div>'
+        moves = ", ".join(f"{escape(symbol)} → I{j}"
+                          for (k, symbol), j in table.transitions.items() if k == i)
+        conflicts = [c for c in table.conflicts if c.state == i]
+        if conflicts:
+            kinds = sorted({c.kind for c in conflicts})
+            on = ", ".join(c.symbol for c in conflicts)
+            status = f"conflict: {', '.join(kinds)} on {escape(on)}"
+        elif (0, 1) in state:
+            status = "accept on EOF"
+        elif table.merged:
+            status = "from CLR(1) " + ", ".join(f"I{n}" for n in table.merged[i])
+        else:
+            status = ""
+        look = " bad" if conflicts else ""
+        cards += (f'<div class="lrstate{look}"><div class="head"><b>I{i}</b>'
+                  f'<span>{status}</span></div><div class="items">{lines}</div>'
+                  + (f'<div class="gotos">GOTO: {moves}</div>' if moves else "") + "</div>")
+    return f'<div class="lrstates">{cards}</div>'
+
+
+def state_search(table, prefix):
+    """The full grammar has hundreds of states: a search box and the first
+    matching cards. Without a search, the states with conflicts come first."""
+    query = st.text_input("Search the states", key=f"{prefix}_state_search",
+                          placeholder="A state number such as 8, or text such as Declaration",
+                          icon=":material/search:", label_visibility="collapsed")
+    query = query.strip().lower()
+    if query[:1] == "i" and query[1:].isdigit():   # I8 is state 8
+        query = query[1:]
+    count = len(table.states)
+    if query.isdigit():
+        numbers = [int(query)] if int(query) < count else []
+    elif query:
+        numbers = [i for i, state in enumerate(table.states)
+                   if any(query in lr.item_text(table.aug, item, las).lower()
+                          for item, las in state.items())]
+    else:
+        bad = sorted(table.inadequate())
+        numbers = bad + [i for i in range(count) if i not in bad]
+    shown = numbers[:MAX_STATE_CARDS]
+    hint = (f'<p class="hint">{plural(count, "state")} in all. Showing {len(shown)} of '
+            f"{len(numbers)}{' (the states with conflicts first)' if not query else ''}.</p>")
+    st.html(hint + (item_cards(table, shown) if shown
+                    else empty_box("No match", "No state has that text.")))
+
+
+# The GOTO graph: states left to right; a conflict state red, the accept state green
+DFA_STYLE = GRAPH_STYLE + """
+    rankdir=LR; nodesep=0.25; ranksep=0.5; concentrate=true;
+    node [fontname="Courier", fontsize=9, margin="0.12,0.06"];
+"""
+DFA_LEGEND = ('<div class="legend"><span><i class="lrstate"></i>State (its kernel items)</span>'
+              '<span><i class="lraccept"></i>Accept state</span>'
+              '<span><i class="lrbad"></i>Conflict state</span></div>')
+
+
+def dot_escape(text):
+    """Text for a DOT label, not shortened (dot_text cuts long text)."""
+    return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def goto_dot(table):
+    """The DFA: one box per state with its kernel items, an arrow for every
+    GOTO(I, X) = J, labelled X."""
+    bad = table.inadequate()
+    lines = []
+    for i, state in enumerate(table.states):
+        kernel = [lr.item_text(table.aug, item, las) for item, las in state.items()
+                  if lr.is_kernel(item)]
+        label = f"I{i}\\l" + "".join(dot_escape(text) + "\\l" for text in kernel)
+        look = "lrbad" if i in bad else "lraccept" if (0, 1) in state else "lrstate"
+        lines.append(f'I{i} [label="{label}", class={look}];')
+    for (i, symbol), j in table.transitions.items():
+        lines.append(f'I{i} -> I{j} [label=" {dot_escape(symbol)}"];')
+    return "digraph goto {" + DFA_STYLE + "\n".join(lines) + "}"
+
+
+def lr_table_section(table, run, prefix):
+    """The ACTION / GOTO table, the used rows or all of them."""
+    used = run.used_cells if run is not None else set()
+    count = len(table.states)
+    pages = [(start, min(start + TABLE_PAGE, count)) for start in range(0, count, TABLE_PAGE)]
+    with st.container(key=f"{prefix}-table-controls", horizontal=True,
+                      vertical_alignment="center"):
+        view = st.segmented_control("Rows", ["Used rows only", "Full table"],
+                                    default="Used rows only", required=True,
+                                    key=f"{prefix}_rows", label_visibility="collapsed")
+        page = 0
+        if view == "Full table" and len(pages) > 1:
+            page = st.selectbox("States", range(len(pages)), key=f"{prefix}_page",
+                                format_func=lambda k: f"States {pages[k][0]} to {pages[k][1] - 1}",
+                                label_visibility="collapsed")
+    if view == "Used rows only":
+        rows = sorted({state for state, _ in used})
+        if rows:
+            hint = f"The {plural(len(rows), 'state')} the parser went through. "
+        else:
+            rows = sorted(table.inadequate())
+            hint = "No parse ran, so only the states with conflicts are shown. "
+    else:
+        rows = list(range(*pages[page]))
+        hint = ""
+    hint += ("<b>s</b>n = shift and go to state n, <b>r</b>n = reduce by rn, "
+             "<b>acc</b> = accept; GOTO gives the state after a reduce. "
+             "Hover a reduce to see its production.")
+    st.html(f'<p class="hint">{hint}</p>'
+            + lr_table_html(table, rows, used, view == "Used rows only"))
+
+
+def lr_table_html(table, rows, used, drop_empty):
+    """ACTION columns (terminals), then GOTO columns (non-terminals).
+    Conflict cells red, accept green, used cells highlighted."""
+    aug = table.aug
+    terminals = aug.terminals
+    nonterminals = aug.nonterminals[1:]               # S' never appears in GOTO
+    if drop_empty:                                    # only the columns that have something
+        terminals = [t for t in terminals if any((i, t) in table.action for i in rows)]
+        nonterminals = [n for n in nonterminals if any((i, n) in table.goto for i in rows)]
+    bad = table.inadequate()
+    head = ('<th scope="col" class="corner">State</th>'
+            + "".join(f'<th scope="col">{escape(t)}</th>' for t in terminals)
+            + "".join(f'<th scope="col" class="goto{" split" if k == 0 else ""}">{escape(n)}</th>'
+                      for k, n in enumerate(nonterminals)))
+    body = ""
+    for i in rows:
+        cells = ""
+        for t in terminals:
+            actions = table.action.get((i, t), [])
+            if not actions:
+                cells += "<td></td>"
+                continue
+            look = []
+            if (i, t) in used:
+                look.append("used")
+            if ("accept",) in actions:
+                look.append("accept")
+            if len(actions) > 1:
+                look.append("conflict")
+            hint = "; ".join(f"r{a[1]} = {aug.text(a[1])}" for a in actions if a[0] == "reduce")
+            text = " / ".join(lr.action_text(a) for a in actions)
+            cells += f'<td class="{" ".join(look)}" title="{escape(hint)}">{text}</td>'
+        for k, n in enumerate(nonterminals):
+            target = table.goto.get((i, n))
+            look = ("used " if (i, n) in used else "") + ("split" if k == 0 else "")
+            cells += f'<td class="{look}">{"" if target is None else target}</td>'
+        row_look = ' class="bad"' if i in bad else ""
+        body += f'<tr><th scope="row"{row_look}>I{i}</th>{cells}</tr>'
+    return ('<div class="scrollbox" tabindex="0"><table class="mtable lrtable">'
+            f"<thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>")
+
+
+def lr_step_by(key, amount, total):
+    """Prev and Next of one LR stack table: one step, not past the ends."""
+    st.session_state[key] = min(max(st.session_state.get(key, 1) + amount, 1), total)
+
+
+def tape_html(step):
+    """The stack as a row of cells, the bottom on the left. Each cell shows a
+    symbol over a state. Cells this step pops are crossed out; the cells it
+    pushes come after them, highlighted."""
+    cells = ""
+    first_popped = len(step.stack) - step.popped
+    for i, (symbol, state) in enumerate(step.stack):
+        look = "gone" if step.popped and i >= first_popped else ""
+        if not look and i == len(step.stack) - 1:
+            look = "top"
+        cells += (f'<span class="cell {look}"><i>{escape(symbol or "⊥")}</i>'
+                  f"<b>{state}</b></span>")
+    for symbol, state in step.pushed:
+        cells += f'<span class="cell new"><i>{escape(symbol)}</i><b>{state}</b></span>'
+    return f'<div class="tape">{cells}</div>'
+
+
+def lr_step_card(step):
+    """One step: the stack tape, the input that is left, and the action."""
+    tokens = "".join(f'<span class="{"top" if i == 0 else ""}">{escape(show_token(t))}</span>'
+                     for i, t in enumerate(step.remaining[:12]))
+    if len(step.remaining) > 12:
+        tokens += f'<span class="more">+{len(step.remaining) - 12} more</span>'
+    return (f'<div class="stepcard"><div class="label">Stack, bottom first</div>{tape_html(step)}'
+            f'<div class="label">Input, next token first</div><div class="symbols">{tokens}</div>'
+            f'<div class="label">Action</div><div class="action">{escape(step.action)}</div></div>'
+            '<div class="legend tape-key"><span>Each cell: symbol over state (⊥ = the bottom)</span>'
+            '<span><i class="cell-new"></i>pushed by this step</span>'
+            '<span><s>crossed out</s> popped by this step</span></div>')
+
+
+def lr_step_rows(steps, current):
+    """Rows of the table Step | Stack | Input | Action. The current step is marked."""
+    rows = ""
+    for step in steps:
+        is_now = step.number == current
+        look = ("now" if is_now else "") + (" failed" if step.action.startswith("error") else "")
+        rows += (f'<tr class="{look}"><td class="num">{"▶ " if is_now else ""}{step.number}</td>'
+                 f'<td class="code">{escape(lr.stack_text(step.stack))}</td>'
+                 f'<td class="code">{escape(input_text(step.remaining, 8))}</td>'
+                 f'<td class="code">{escape(step.action)}</td></tr>')
+    return ('<table class="grid steps"><thead><tr><th class="num">Step</th>'
+            "<th>Stack (bottom first: states and symbols)</th><th>Input</th><th>Action</th>"
+            f"</tr></thead><tbody>{rows}</tbody></table>")
+
+
+def lr_stack_section(run, prefix, use_full):
+    """Prev / slider / Next, the step card with the tape, and the step table."""
+    if run is None:
+        st.html(empty_box("No steps yet", "Press Compile to parse the program in the editor."))
+        return
+    if run.skipped:
+        st.html(empty_box("Parsing skipped", escape(run.skipped)))
+        return
+    steps = run.steps
+    if not steps:                                  # the tokenizer found a mistake
+        st.html(empty_box("No steps", "The text has a lexical error (see above)."))
+        return
+    key = f"{prefix}_step"
+    st.session_state.setdefault(key, 1)
+    with st.container(key=f"{prefix}-stepper", horizontal=True, vertical_alignment="center"):
+        st.button("Prev", key=f"{prefix}_prev", icon=":material/chevron_left:",
+                  on_click=lr_step_by, args=(key, -1, len(steps)))
+        if len(steps) > 1:
+            st.slider("Step", 1, len(steps), key=key, label_visibility="collapsed")
+        st.button("Next", key=f"{prefix}_next", icon=":material/chevron_right:",
+                  on_click=lr_step_by, args=(key, 1, len(steps)))
+    current = min(st.session_state[key], len(steps))
+    st.html(f'<div class="count">Step {current} of {len(steps)}</div>'
+            + lr_step_card(steps[current - 1]))
+    low = max(current - STEP_WINDOW, 1)
+    high = min(current + STEP_WINDOW, len(steps))
+    st.html(f'<div class="count">Steps {low} to {high}</div>'
+            + lr_step_rows(steps[low - 1:high], current))
+    if len(steps) > high - low + 1:
+        with st.expander(f"Show all {len(steps)} steps"):
+            st.html('<div class="scrollbox" tabindex="0">' + lr_step_rows(steps, current) + "</div>")
+
+
+def lr_tree_section(run, table, prefix, result, use_full):
+    """The tree built from the reductions, with the views of the other trees."""
+    if run is None or run.tree is None:
+        reason = ("Parsing was skipped because of the conflicts." if run is not None and run.skipped
+                  else "There is no tree: the text was rejected." if run is not None
+                  else "Press Compile to parse the program.")
+        st.html(empty_box("No parse tree", reason))
+        return
+    choices = [("Whole program" if use_full else "Whole expression", run.tree)]
+    if use_full:                                   # the statements, like the LL(1) tree
+        lines = result["source"].split("\n")
+        for node in ll1_statements(run.tree):
+            token = first_token(node)
+            choices.append((statement_label(lines, token.line, token.col), node))
+
+    def compact_switch():
+        st.toggle("Compact", value=True, key=f"{prefix}_compact",
+                  help="Hide ε and fold a chain of rules with one child each into one box.")
+
+    # The two grammars give different parts (statements or one expression), so
+    # each has its own tree controls: a kept menu would show the other's parts.
+    viewer = f"{prefix}_full" if use_full else prefix
+    tree_viewer(viewer, choices,
+                lambda node: ll1_view(node, table.aug.rules,
+                                      st.session_state.get(f"{prefix}_compact", True)),
+                LR_TREE_LEGEND, extra=compact_switch)
+
+
+# ----- Operator precedence -----
+def op_table_html():
+    """The relation table: rows are the top terminal of the stack, columns
+    the current token."""
+    table = op.relation_table()
+    names = [OP_NAMES.get(t, t) for t in op.TERMINALS]
+    head = '<th scope="col" class="corner">a \\ b</th>' + "".join(
+        f'<th scope="col">{escape(n)}</th>' for n in names)
+    body = ""
+    for a, name in zip(op.TERMINALS, names):
+        cells = ""
+        for b in op.TERMINALS:
+            r = table.get((a, b), "")
+            look = {op.LESS: "rel-less", op.EQUAL: "rel-equal", op.GREATER: "rel-greater"}.get(r, "")
+            cells += f'<td class="{look}">{escape(r)}</td>'
+        body += f'<tr><th scope="row">{escape(name)}</th>{cells}</tr>'
+    return ('<div class="scrollbox" tabindex="0"><table class="mtable optable">'
+            f"<thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>")
+
+
+def op_functions_html():
+    """The precedence functions f and g, or why there are none."""
+    functions = op.precedence_functions()
+    if functions is None:
+        return empty_box("No precedence functions", "The graph of the relations has a cycle.")
+    f, g = functions
+    names = [OP_NAMES.get(t, t) for t in op.TERMINALS]
+    head = '<th scope="col" class="corner"></th>' + "".join(
+        f'<th scope="col">{escape(n)}</th>' for n in names)
+    rows = "".join(f'<tr><th scope="row">{label}</th>'
+                   + "".join(f"<td>{values[t]}</td>" for t in op.TERMINALS) + "</tr>"
+                   for label, values in [("f(a)", f), ("g(b)", g)])
+    return ('<p class="hint">a &lt;· b means f(a) &lt; g(b), a ≐ b means f(a) = g(b), '
+            "a ·&gt; b means f(a) &gt; g(b). Found as the longest paths in the graph of "
+            "f and g nodes (the textbook method).</p>"
+            '<div class="scrollbox" tabindex="0"><table class="mtable">'
+            f"<thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table></div>")
+
+
+def op_step_rows(steps):
+    """Step | Stack | Relation | Input | Action"""
+    rows = ""
+    for step in steps:
+        look = "failed" if step.action.startswith("error") else ""
+        rows += (f'<tr class="{look}"><td class="num">{step.number}</td>'
+                 f'<td class="code">{escape(" ".join(step.stack))}</td>'
+                 f'<td class="code rel">{escape(step.relation)}</td>'
+                 f'<td class="code">{escape(input_text(step.remaining))}</td>'
+                 f'<td class="code">{escape(step.action)}</td></tr>')
+    return ('<table class="grid steps"><thead><tr><th class="num">Step</th><th>Stack</th>'
+            "<th>Relation</th><th>Input</th><th>Action</th></tr></thead>"
+            f"<tbody>{rows}</tbody></table>")
+
+
+def op_tab():
+    """Operator precedence: relations, f and g, the steps and the tree."""
+    with st.container(key="op-setup", horizontal=True, vertical_alignment="bottom"):
+        text = expression_input("op_expr")
+    tokens, errors = lr.tokens_of(text)
+    run = None if errors.has_errors() else op.OperatorPrecedenceParser(errors).run(tokens)
+    if run is not None and run.accepted:
+        st.html(f'<div class="banner good"><b>✓ Accepted</b>{escape(text)} in '
+                f"{plural(len(run.steps), 'step')}.</div>")
+    else:
+        st.html(issue_box(errors, run.error if run is not None else errors.errors[0]))
+    st.html('<p class="hint">Binary operators of SPEC.md, highest first: ^^ (right to left), '
+            "** // %%, ++ --, comparisons, ?= ?!, and, or, &amp;. The unary ones (not, "
+            "negative --, +++ ---) are left out: an operator precedence parser cannot tell "
+            "a unary -- from a binary -- by relations alone.</p>")
+    with st.expander("Precedence relations", expanded=True):
+        st.html('<div class="legend"><span><b>&lt;·</b> shift: a handle starts</span>'
+                "<span><b>≐</b> shift: the same handle</span>"
+                "<span><b>·&gt;</b> reduce: the handle ends</span>"
+                "<span>blank: a mistake</span><span>id = IDENTIFIER, num = NUMBER</span></div>"
+                + op_table_html())
+    with st.expander("Precedence functions f and g", expanded=True):
+        st.html(op_functions_html())
+    if run is not None:
+        with st.expander("Steps of the stack method", expanded=True):
+            st.html(op_step_rows(run.steps))
+        with st.expander("Parse tree", expanded=True):
+            if run.tree is None:
+                st.html(empty_box("No parse tree", "The expression was rejected."))
+            else:
+                tree_viewer("op", [("Whole expression", run.tree)],
+                            lambda node: ll1_view(node, {op.NONTERMINAL}, False),
+                            LR_TREE_LEGEND)
+
+
+# ----- Compare -----
+def compare_html(tables, result_of):
+    """One table: method | states | conflicts | result | why."""
+    rows = ""
+    for method in lr.METHODS:
+        table = tables[method]
+        kinds = Counter(c.kind for c in table.conflicts)
+        conflicts = (", ".join(f"{n} {kind}" for kind, n in kinds.items())
+                     if kinds else "0")
+        look = "bad" if table.conflicts else "good"
+        rows += (f'<tr><th scope="row">{method}</th><td class="num">{len(table.states)}</td>'
+                 f'<td class="{look}">{conflicts}</td><td>{result_of(method, table)}</td>'
+                 f"<td>{WHY_METHODS[method]}</td></tr>")
+    return ('<table class="grid compare"><thead><tr><th>Method</th><th class="num">States</th>'
+            "<th>Conflicts</th><th>Result</th><th>Why</th></tr></thead>"
+            f"<tbody>{rows}</tbody></table>")
+
+
+def compare_tab(result):
+    """Both grammars, every method, side by side."""
+    text = st.session_state.get("lr_expression", DEFAULT_EXPRESSION)
+
+    def expression_result(method, table):
+        if table.conflicts:
+            return "✗ not parsed (conflicts)"
+        run, _ = lr.parse_text(text, table)
+        counts = lr.expressions_accepted(method)
+        verdict = "✓ accepts" if run.accepted else "✗ rejects"
+        return (f"{verdict} <code>{escape(text)}</code> · "
+                f"{counts[0]}/{counts[1]} classroom expressions")
+
+    def program_result(method, table):
+        if table.conflicts:
+            return "✗ not parsed (conflicts)"
+        counts = lr.samples_accepted(method)
+        here = ""
+        if result is not None:
+            run, _ = lr_parse(table, True, "", result)
+            here = ("✓ accepts this program · " if run.accepted else "✗ rejects this program · ")
+        return f"{here}{counts[0]}/{counts[1]} samples"
+
+    st.html("<h3>Expression grammar (E, T, F)</h3>"
+            + compare_html(lr.expression_tables(), expression_result))
+    tables = lr.classlang_tables()
+    st.html("<h3>Full ClassLang grammar (as written in grammar.py)</h3>"
+            + compare_html(tables, program_result)
+            + f'<p class="hint">{escape(lr.case_text(tables["CLR(1)"], tables["LALR(1)"]))}</p>')
+    st.html(return_type_banner())
+    clr = tables["CLR(1)"]
+    if clr.conflicts:                      # only if a later grammar change brings one back
+        st.html("<h3>The conflicts that stop CLR(1), the strongest method</h3>"
+                + item_cards(clr, sorted(clr.inadequate())))
+
+
+def return_type_banner():
+    """The note that ReturnType was inlined, with the old conflict as the reason.
+    Shown on the Grammar sub-tab and on the Compare tab."""
+    conflict = lr.return_type_conflict()
+    if conflict is None:
+        return ""
+    return ('<div class="banner note"><b>Grammar form</b>'
+            f"{escape(lr.RETURN_TYPE_NOTE)}. With the helper rule "
+            "<code class=\"inline\">ReturnType → Type | free</code>, even CLR(1) had a "
+            f"conflict in state {conflict.state} on <code class=\"inline\">"
+            f"{escape(conflict.symbol)}</code>: {escape(conflict.kind)} "
+            f"({escape(' / '.join(conflict.actions))}; {escape('; '.join(conflict.reductions))}). "
+            "After <code class=\"inline\">marks</code> became <code class=\"inline\">Type</code>, "
+            "a declaration (<code class=\"inline\">marks x := 5$</code>) shifts the name, but a "
+            "function (<code class=\"inline\">marks add&lt;…&gt;</code>) first had to reduce "
+            "<code class=\"inline\">ReturnType → Type</code>; which one it is shows only two "
+            "tokens later. The language is the same: only the grammar's form changed.</div>")
 
 
 def toggle_focus():
