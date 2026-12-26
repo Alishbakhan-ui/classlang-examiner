@@ -9,12 +9,18 @@ groups the characters into tokens:
 Spaces and comments make no tokens. A character that does not belong to
 ClassLang is reported to the ErrorHandler and skipped, and the tokenizer keeps
 going, so one run shows every mistake.
+
+Step 2B: every token is read by one walk through a DFA (deterministic finite
+automaton). The whole DFA is the table TRANSITIONS below: (state, character
+class, next state). The DFA tab of the dashboard draws the same states.
+With trace=True the tokenizer also records the walk of every token, so the
+dashboard and "main.py file --dfa" can show it step by step.
 """
 
+from dataclasses import dataclass
+
 from compiler.phase import Phase
-from compiler.tokens import (
-    Token, TokenType, RESERVED_WORDS, TYPES, ANNOUNCE_FORMS, SYMBOLS, SYMBOL_TYPES,
-)
+from compiler.tokens import Token, TokenType, RESERVED_WORDS, TYPES, ANNOUNCE_FORMS
 
 # The characters that numbers and names are made of.
 DIGITS = "0123456789"
@@ -23,8 +29,8 @@ NAME_START = LETTERS + "_"           # a name starts with a letter or _
 NAME_CHARS = NAME_START + DIGITS     # after that, digits are allowed too
 
 # Characters that are common mistakes -> the message that explains the fix.
-# They are looked up only after no correct symbol was found, so "+" here
-# means a "+" on its own, not the start of "++".
+# They are used only when the DFA gets stuck, so "+" here means a "+" on
+# its own, not the start of "++".
 BAD_CHARACTERS = {
     ";": "`;` is not used in ClassLang. End the line with `$`",
     "{": "`{ }` is not used in ClassLang. Blocks use `[ ]`",
@@ -43,10 +49,225 @@ BAD_CHARACTERS = {
 }
 
 
+# ===========================================================================
+# The DFA
+# ===========================================================================
+# The states. Each one: id -> the name the DFA tab shows. The ids are only
+# used inside the program; the names are what a student sees.
+STATE_NAMES = {
+    "START": "START",
+    "NAME": "IN NAME",              # inside a name: total
+    "INTEGER": "IN NUMBER",         # inside the digits before a point: 3
+    "POINT": "AFTER POINT",         # just read the point: 3.   (a digit must come)
+    "FRACTION": "IN FRACTION",      # inside the digits after the point: 3.14
+    "TEXT_OPEN": "IN TEXT",         # after the opening backtick: `Ali
+    "QUESTION": "AFTER ?",
+    "PLUS": "AFTER +",
+    "MINUS": "AFTER -",
+    "STAR": "AFTER *",
+    "SLASH": "AFTER /",
+    "PERCENT": "AFTER %",
+    "CARET": "AFTER ^",
+    "COLON": "AFTER :",
+    "EQUALS": "AFTER =",
+    # The accepting states. Several give the same token type; they are
+    # different states because different characters may still follow them.
+    "IDENTIFIER": "IDENTIFIER",     # a whole name (TYPE or KEYWORD if reserved)
+    "ANNOUNCE_FORM": "KEYWORD",     # announce! or announce~
+    "NUMBER": "NUMBER",
+    "TEXT": "TEXT",
+    "COMPARE_OPEN": "COMPARE",      # ?< or ?>   : an = may still follow
+    "COMPARE": "COMPARE",           # ?= ?! ?<= ?>=
+    "PLUS_PLUS": "ARITH",           # ++         : a + or an = may still follow
+    "MINUS_MINUS": "ARITH",         # --         : a - or an = may still follow
+    "DOUBLE": "ARITH",              # ** // %%   : an = may still follow
+    "POWER": "ARITH",               # ^^         : nothing may follow
+    "INCDEC": "INCDEC",
+    "ASSIGN": "ASSIGN",
+    "SEPARATOR": "SEPARATOR",
+    "ARROW": "ARROW",
+    "JOIN": "JOIN",
+    "END": "END",
+    "BRACKET": "BRACKET",
+    "DEAD": "DEAD",                 # stuck: a lexical error
+}
+
+# The accepting states and the token type each one gives.
+ACCEPTING = {
+    "IDENTIFIER": TokenType.IDENTIFIER, "ANNOUNCE_FORM": TokenType.KEYWORD,
+    "NUMBER": TokenType.NUMBER, "TEXT": TokenType.TEXT,
+    "COMPARE_OPEN": TokenType.COMPARE, "COMPARE": TokenType.COMPARE,
+    "PLUS_PLUS": TokenType.ARITH, "MINUS_MINUS": TokenType.ARITH,
+    "DOUBLE": TokenType.ARITH, "POWER": TokenType.ARITH,
+    "INCDEC": TokenType.INCDEC, "ASSIGN": TokenType.ASSIGN,
+    "SEPARATOR": TokenType.SEPARATOR, "ARROW": TokenType.ARROW,
+    "JOIN": TokenType.JOIN, "END": TokenType.END, "BRACKET": TokenType.BRACKET,
+}
+
+DEAD = "DEAD"
+
+# The character classes with more than one character. Any other class in the
+# table is one character: "+" means exactly a +.
+CHARACTER_CLASSES = {
+    "letter or _": NAME_START,
+    "letter, digit or _": NAME_CHARS,
+    "digit": DIGITS,
+    "[ ] < > ( )": "[]<>()",
+}
+# Three special classes:
+END_CLASS = "end"                     # any character, or the end of the code. It
+                                      # is only looked at, not taken: it starts the
+                                      # next token
+TEXT_CLASS = "not ` or new line"      # any character that may be inside text
+ANNOUNCE_CLASS = "! or ~ after announce"   # only "announce" may go on with ! or ~
+                                           # (the full DFA would spell the word out)
+
+# The transitions: (state, character class, next state).
+# For each state the rows are tried from top to bottom, and the first class
+# that fits the character is used. No row fits: in an accepting state the
+# token is finished; in any other state the DFA goes to DEAD (an error).
+TRANSITIONS = [
+    # names: a letter or _, then letters, digits or _
+    ("START", "letter or _", "NAME"),
+    ("NAME", "letter, digit or _", "NAME"),
+    ("NAME", ANNOUNCE_CLASS, "ANNOUNCE_FORM"),
+    ("NAME", END_CLASS, "IDENTIFIER"),
+    # numbers: digits, then optionally a point and at least one digit
+    ("START", "digit", "INTEGER"),
+    ("INTEGER", "digit", "INTEGER"),
+    ("INTEGER", ".", "POINT"),
+    ("INTEGER", END_CLASS, "NUMBER"),
+    ("POINT", "digit", "FRACTION"),           # no row for other characters: DEAD
+    ("FRACTION", "digit", "FRACTION"),
+    ("FRACTION", END_CLASS, "NUMBER"),
+    # text: from one backtick to the next, on one line
+    ("START", "`", "TEXT_OPEN"),
+    ("TEXT_OPEN", "`", "TEXT"),
+    ("TEXT_OPEN", TEXT_CLASS, "TEXT_OPEN"),     # a new line or the end: DEAD
+    # comparisons: ? then = ! < or >, and < and > may take an =
+    ("START", "?", "QUESTION"),
+    ("QUESTION", "=", "COMPARE"),
+    ("QUESTION", "!", "COMPARE"),
+    ("QUESTION", "<", "COMPARE_OPEN"),
+    ("QUESTION", ">", "COMPARE_OPEN"),
+    ("COMPARE_OPEN", "=", "COMPARE"),
+    # + and - : one is an error, two make ARITH, three make INCDEC, two and = ASSIGN
+    ("START", "+", "PLUS"),
+    ("PLUS", "+", "PLUS_PLUS"),
+    ("PLUS_PLUS", "+", "INCDEC"),
+    ("PLUS_PLUS", "=", "ASSIGN"),
+    ("START", "-", "MINUS"),
+    ("MINUS", "-", "MINUS_MINUS"),
+    ("MINUS_MINUS", "-", "INCDEC"),
+    ("MINUS_MINUS", "=", "ASSIGN"),
+    # * / % : one is an error, two make ARITH, two and = make ASSIGN
+    ("START", "*", "STAR"),
+    ("STAR", "*", "DOUBLE"),
+    ("START", "/", "SLASH"),
+    ("SLASH", "/", "DOUBLE"),
+    ("START", "%", "PERCENT"),
+    ("PERCENT", "%", "DOUBLE"),
+    ("DOUBLE", "=", "ASSIGN"),
+    # ^ : one is an error, two make ARITH (there is no ^^=)
+    ("START", "^", "CARET"),
+    ("CARET", "^", "POWER"),
+    # : alone is SEPARATOR, := is ASSIGN
+    ("START", ":", "COLON"),
+    ("COLON", "=", "ASSIGN"),
+    ("COLON", END_CLASS, "SEPARATOR"),
+    # = only starts =>
+    ("START", "=", "EQUALS"),
+    ("EQUALS", ">", "ARROW"),
+    # one character is the whole token
+    ("START", "$", "END"),
+    ("START", "&", "JOIN"),
+    ("START", "[ ] < > ( )", "BRACKET"),
+]
+
+# The message for a DFA that gets stuck in one of these states. In any other
+# state the message depends on the first character (BAD_CHARACTERS).
+DEAD_MESSAGES = {
+    "POINT": "Malformed number: a point must be followed by digits",
+    "TEXT_OPEN": "Text started but never closed with a backtick",
+}
+
+
+def fits(char_class, char, lexeme):
+    """Does the character belong to the class? char is "" at the end of the
+    code. lexeme is the part of the token read so far (for announce!)."""
+    if char_class == END_CLASS:
+        return True                          # "end" fits anything, so it comes last
+    if char == "":
+        return False                         # at the end of the code only "end" fits
+    if char_class == TEXT_CLASS:
+        return char not in "`\n"
+    if char_class == ANNOUNCE_CLASS:
+        return lexeme + char in ANNOUNCE_FORMS
+    if char_class in CHARACTER_CLASSES:
+        return char in CHARACTER_CLASSES[char_class]
+    return char == char_class                # a class of one character
+
+
+def next_row(state, char, lexeme):
+    """The first row of the table for this state whose class fits, or None."""
+    for row in TRANSITIONS:
+        if row[0] == state and fits(row[1], char, lexeme):
+            return row
+    return None
+
+
+# ===========================================================================
+# The trace: the walk of one token through the DFA
+# ===========================================================================
+@dataclass
+class DFAStep:
+    """One move of the DFA: from a state, on a character, to a state."""
+    source: str          # the state before (an id of STATE_NAMES)
+    char: str            # the character looked at ("" = the end of the code)
+    target: str          # the state after
+    char_class: str      # the class of the table row used ("" for a move to DEAD)
+
+    def label(self):
+        """What the arrow shows: the character, or "end" when the character is
+        only looked at (it belongs to the next token)."""
+        if self.char_class == END_CLASS:
+            return "end"
+        return char_name(self.char)
+
+
+@dataclass
+class TokenTrace:
+    """The walk of one token (or of one lexical error)."""
+    lexeme: str          # the characters as written in the code
+    line: int
+    col: int
+    steps: list          # the DFASteps, from START to an accepting state or DEAD
+    token: Token = None  # the token made; None for a lexical error
+    error: str = ""      # the message of a lexical error
+
+    def final(self):
+        """The last state: an accepting state, or DEAD."""
+        return self.steps[-1].target
+
+
+def char_name(char):
+    """A character as an arrow label: spaces and the end are written in words."""
+    names = {" ": "space", "\t": "tab", "\n": "new line", "\r": "return", "": "end of code"}
+    return names.get(char, char)
+
+
+# ===========================================================================
+# The tokenizer
+# ===========================================================================
 class Lexer(Phase):
     """Turns source text into a list of tokens."""
 
     name = "Tokenizer"   # shown at the start of every error message
+
+    def __init__(self, errors, trace=False):
+        super().__init__(errors)
+        self.trace = trace     # True: also record the DFA walk of every token
+        self.traces = []       # the TokenTraces, in the order of the code
 
     def run(self, source):
         """Tokenize the whole source. The last token is always EOF."""
@@ -55,23 +276,18 @@ class Lexer(Phase):
         self.line = 1          # line of that character (counted from 1)
         self.col = 1           # column of that character (counted from 1)
         self.tokens = []       # the tokens made so far
+        self.traces = []
 
-        # Each round handles one thing: a space, a comment, a token or an
-        # error. The first character decides which one it is.
+        # Each round handles one thing: a space, a comment, or one walk of the
+        # DFA (a token or an error).
         while self.pos < len(self.source):
             char = self.source[self.pos]
             if char in " \t\r\n":
                 self.advance(1)              # spaces, tabs and new lines: skip
             elif char == "@":
                 self.skip_comment()
-            elif char == "`":
-                self.read_text()
-            elif char in DIGITS:
-                self.read_number()
-            elif char in NAME_START:
-                self.read_word()
             else:
-                self.read_symbol()
+                self.read_token()
 
         self.add_token(TokenType.EOF, "", self.line, self.col)
         return self.tokens
@@ -99,15 +315,7 @@ class Lexer(Phase):
             end = len(self.source)     # so this is the last line of the file
         return end
 
-    def end_of_run(self, start, allowed):
-        """Starting at index start, pass over every character that is in
-        allowed. Return the index of the first one that is not."""
-        end = start
-        while end < len(self.source) and self.source[end] in allowed:
-            end += 1
-        return end
-
-    # ----- one method for each kind of thing -------------------------------
+    # ----- comments ----------------------------------------------------------
 
     def skip_comment(self):
         """Skip  @ a one-line note  or  @@ a note over several lines @@."""
@@ -126,67 +334,60 @@ class Lexer(Phase):
         else:
             self.advance(closing + 2 - self.pos)   # + 2 also skips the closing @@
 
-    def read_text(self):
-        """Read `some text` as one TEXT token, without the backticks.
-        Text must start and end on the same line."""
-        line, col = self.line, self.col        # the token starts at the backtick
-        # Look for the closing backtick, but only up to the end of this line.
-        closing = self.source.find("`", self.pos + 1, self.end_of_line())
-        if closing == -1:
-            self.errors.error(self.name, line, col,
-                              "Text started but never closed with a backtick")
-            # Skip only this line, so the lines below are still checked.
-            self.advance(self.end_of_line() - self.pos)
+    # ----- one walk of the DFA ---------------------------------------------
+
+    def read_token(self):
+        """Walk the DFA from START. Take characters while a row of the table
+        fits (always the longest token: +++ before ++). Then make the token,
+        or report the error if the walk did not end in an accepting state."""
+        line, col = self.line, self.col        # where the token starts
+        state = "START"
+        end = self.pos                         # index after the last character taken
+        steps = []
+        while True:
+            char = self.source[end:end + 1]    # the next character, "" at the end
+            row = next_row(state, char, self.source[self.pos:end])
+            if row is None:
+                break                          # no row fits: the walk stops here
+            steps.append(DFAStep(state, char, row[2], row[1]))
+            if row[1] != END_CLASS:            # "end" only looks at the character
+                end += 1
+            state = row[2]
+
+        if state in ACCEPTING:
+            lexeme = self.source[self.pos:end]
+            token_type = self.token_type(state, lexeme)
+            value = lexeme[1:-1] if token_type == TokenType.TEXT else lexeme  # no backticks
+            self.add_token(token_type, value, line, col)
+            self.advance(len(lexeme))
+            self.record(lexeme, line, col, steps, self.tokens[-1], "")
+            return
+
+        # Stuck in a state that is not accepting: a lexical error.
+        steps.append(DFAStep(state, char, DEAD, ""))
+        first = self.source[self.pos]
+        message = DEAD_MESSAGES.get(state, BAD_CHARACTERS.get(
+            first, f"`{first}` is not allowed in class"))
+        self.errors.error(self.name, line, col, message)
+        if state == "TEXT_OPEN":
+            skip = self.end_of_line() - self.pos   # skip only this line
         else:
-            value = self.source[self.pos + 1:closing]   # between the backticks
-            self.advance(closing + 1 - self.pos)        # + 1 skips the closing one
-            self.add_token(TokenType.TEXT, value, line, col)
+            skip = max(end - self.pos, 1)          # what was read, at least one character
+        lexeme = self.source[self.pos:self.pos + skip]
+        self.advance(skip)
+        self.record(lexeme, line, col, steps, None, message)
 
-    def read_number(self):
-        """Read digits, then optionally a point and more digits: 85 or 3.14."""
-        line, col = self.line, self.col
-        end = self.end_of_run(self.pos, DIGITS)
-        # The point belongs to the number only if a digit comes after it.
-        # source[end + 1:end + 2] is that next character, or "" at the end.
-        next_char = self.source[end + 1:end + 2]
-        if self.source.startswith(".", end) and next_char != "" and next_char in DIGITS:
-            end = self.end_of_run(end + 1, DIGITS)
-        value = self.source[self.pos:end]
-        self.advance(len(value))
-        self.add_token(TokenType.NUMBER, value, line, col)
+    def token_type(self, state, lexeme):
+        """The type of the finished token. A finished name is a TYPE or a
+        KEYWORD when it is a reserved word."""
+        if state == "IDENTIFIER":
+            if lexeme in TYPES:
+                return TokenType.TYPE
+            if lexeme in RESERVED_WORDS:
+                return TokenType.KEYWORD
+        return ACCEPTING[state]
 
-    def read_word(self):
-        """Read a word and decide if it is a TYPE, a KEYWORD or an IDENTIFIER."""
-        line, col = self.line, self.col
-        end = self.end_of_run(self.pos, NAME_CHARS)
-        # announce! and announce~ are one token: if the word plus the very
-        # next character is one of them, take that character as well.
-        if self.source[self.pos:end + 1] in ANNOUNCE_FORMS:
-            end += 1
-        value = self.source[self.pos:end]
-        self.advance(len(value))
-
-        if value in TYPES:
-            token_type = TokenType.TYPE
-        elif value in RESERVED_WORDS or value in ANNOUNCE_FORMS:
-            token_type = TokenType.KEYWORD
-        else:
-            token_type = TokenType.IDENTIFIER
-        self.add_token(token_type, value, line, col)
-
-    def read_symbol(self):
-        """Read the longest symbol that fits here, or report a bad character."""
-        # SYMBOLS is sorted longest first, so +++ is tried before ++ and the
-        # first symbol that fits is always the longest one.
-        for symbol in SYMBOLS:
-            if self.source.startswith(symbol, self.pos):
-                self.add_token(SYMBOL_TYPES[symbol], symbol, self.line, self.col)
-                self.advance(len(symbol))
-                return
-
-        # No symbol fits. Use the special message for this character if there
-        # is one, otherwise the general message.
-        char = self.source[self.pos]
-        message = BAD_CHARACTERS.get(char, f"`{char}` is not allowed in class")
-        self.errors.error(self.name, self.line, self.col, message)
-        self.advance(1)   # skip the bad character and keep going
+    def record(self, lexeme, line, col, steps, token, error):
+        """Keep the walk, but only in trace mode."""
+        if self.trace:
+            self.traces.append(TokenTrace(lexeme, line, col, steps, token, error))
