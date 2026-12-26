@@ -14,6 +14,9 @@ jumps out to the nearest list of statements, which skips ahead to the next
 $ or ] and keeps parsing, so one run shows every syntax error.
 """
 
+import functools                # wraps: keeps the name of a traced method
+from dataclasses import dataclass
+
 from compiler.phase import Phase
 from compiler.tokens import Token, TokenType, TYPES
 from compiler.ast_nodes import (
@@ -41,15 +44,56 @@ class ParseError(Exception):
     """Raised after an error was reported, to leave the broken statement."""
 
 
+# ---------------------------------------------------------------------------
+# Trace mode (Step 3B). Parser(errors, trace=True) records every parse
+# function that is entered and left, and every token that is read, so that the
+# dashboard can show the trace and a call graph. Without trace=True nothing is
+# recorded, and with it the tree and the errors are exactly the same.
+# ---------------------------------------------------------------------------
+@dataclass
+class TraceEvent:
+    """One line of the trace."""
+    kind: str      # "enter", "exit" or "match"
+    name: str      # the parse function, or for "match" the token's value
+    depth: int     # how many parse functions are running around this one
+    line: int      # where in the program it happened
+    col: int
+
+
+def traced(method):
+    """Put @traced above a parse function to make it show up in the trace.
+    When trace mode is off, the wrapper only calls the method."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        if not self.tracing:
+            return method(self, *args, **kwargs)
+        self.trace_enter(method.__name__)
+        try:
+            return method(self, *args, **kwargs)
+        finally:                                 # also when a ParseError leaves it
+            self.trace_exit(method.__name__)
+    return wrapper
+
+
 class Parser(Phase):
     """Turns the list of tokens into a syntax tree."""
 
     name = "Syntax"   # shown at the start of every error message
 
+    def __init__(self, errors, trace=False):
+        super().__init__(errors)
+        self.tracing = trace         # True: record the trace (see traced above)
+
     def run(self, tokens):
         """Parse all the tokens. Returns the Program node."""
         self.tokens = list(tokens)   # a copy, because fix_spelling changes it
         self.pos = 0                 # index of the token we are looking at
+
+        # Trace mode: what was recorded (used only when self.tracing is True)
+        self.trace = []              # list of TraceEvent
+        self.call_stack = []         # the parse functions running now
+        self.call_counts = {}        # (caller, called) -> how many calls
+        self.self_calls = set()      # functions that called themselves
 
         # Above 0: some ] is missing. Below 0: some [ is missing.
         # This helps to choose the best way to go on after a bracket error.
@@ -91,6 +135,9 @@ class Parser(Phase):
         token = self.current
         if token.type != TokenType.EOF:   # never move past the end
             self.pos += 1
+            if self.tracing:
+                self.trace.append(TraceEvent("match", token.value, len(self.call_stack),
+                                             token.line, token.col))
         return token
 
     def starts_function(self):
@@ -103,6 +150,29 @@ class Parser(Phase):
         program, or when the next token is on a new line."""
         return (self.at("$", "]") or self.at_type(TokenType.EOF)
                 or self.current.line > self.previous.line)
+
+    # =======================================================================
+    # Helpers: trace mode
+    # =======================================================================
+
+    def trace_enter(self, name):
+        """A parse function starts. Count the call from the function that
+        is running now; a function that calls itself is marked."""
+        if self.call_stack:
+            caller = self.call_stack[-1]
+            pair = (caller, name)
+            self.call_counts[pair] = self.call_counts.get(pair, 0) + 1
+            if caller == name:
+                self.self_calls.add(name)
+        self.trace.append(TraceEvent("enter", name, len(self.call_stack),
+                                     self.current.line, self.current.col))
+        self.call_stack.append(name)
+
+    def trace_exit(self, name):
+        """A parse function ends (normally or with a ParseError)."""
+        self.call_stack.pop()
+        self.trace.append(TraceEvent("exit", name, len(self.call_stack),
+                                     self.current.line, self.current.col))
 
     # =======================================================================
     # Helpers: reporting errors
@@ -238,6 +308,7 @@ class Parser(Phase):
     # Program and functions
     # =======================================================================
 
+    @traced
     def parse_program(self):
         """program = { declaration | function } main_function"""
         items = []
@@ -265,6 +336,7 @@ class Parser(Phase):
                                       "`marks lecture<> [ ]`")
         return Program(1, 1, items)
 
+    @traced
     def parse_top_level(self):
         """One declaration or function, outside every block."""
         self.fix_spelling(TOP_LEVEL_WORDS)
@@ -275,6 +347,7 @@ class Parser(Phase):
             return self.parse_declaration()
         raise self.fail(self.current, self.expected("a function or a variable"))
 
+    @traced
     def parse_function(self):
         """function      = ( type | "free" ) IDENT "<" [ param { ":" param } ] ">" block
         main_function = "marks" "lecture" "<" ">" block"""
@@ -304,6 +377,7 @@ class Parser(Phase):
         body = self.parse_block(go_on=True)
         return Function(start.line, start.col, start.value, name, params, body)
 
+    @traced
     def parse_param(self):
         """param = type IDENT"""
         start = self.current
@@ -314,6 +388,7 @@ class Parser(Phase):
     # Blocks
     # =======================================================================
 
+    @traced
     def parse_block(self, go_on=False):
         """block = "[" { statement } "]"
         Returns the list of statements. For go_on, see open_block."""
@@ -351,6 +426,7 @@ class Parser(Phase):
         return self.at_type(TokenType.EOF) or (
             self.starts_function() and (opening is None or self.bracket_balance > 0))
 
+    @traced
     def parse_statements(self, opening, *ends):
         """Parse statements until one of the words or symbols in `ends`."""
         statements = []
@@ -367,6 +443,7 @@ class Parser(Phase):
     # Statements
     # =======================================================================
 
+    @traced
     def parse_statement(self):
         """The first token decides which statement this is."""
         self.fix_spelling(STATEMENT_WORDS)
@@ -403,6 +480,7 @@ class Parser(Phase):
             return self.parse_single_word()
         raise self.fail(self.current, self.expected("a statement"))
 
+    @traced
     def parse_declaration(self):
         """declaration = [ "rule" ] type IDENT ( variable_rest | array_rest )"""
         start = self.current
@@ -415,6 +493,7 @@ class Parser(Phase):
             return self.parse_array_rest(start, is_rule, var_type, name)
         return self.parse_variable_rest(start, is_rule, var_type, name)
 
+    @traced
     def parse_variable_rest(self, start, is_rule, var_type, name):
         """variable_rest = { ":" IDENT } [ ":=" expr ] "$" """
         names = [name]
@@ -428,6 +507,7 @@ class Parser(Phase):
         self.expect_end()
         return VarDecl(start.line, start.col, var_type, names, value, is_rule)
 
+    @traced
     def parse_array_rest(self, start, is_rule, var_type, name):
         """array_rest = "(" [ NUMBER ] ")"
                      [ ":=" "(" [ expr { ":" expr } ] ")" ] "$" """
@@ -447,6 +527,7 @@ class Parser(Phase):
         self.expect_end()
         return ArrayDecl(start.line, start.col, var_type, name, size, values, is_rule)
 
+    @traced
     def parse_name_statement(self):
         """A statement that starts with a name. What follows the name decides:
         a call  greet<>$ , an assignment  x := 5$  or a postfix  i+++$ """
@@ -466,6 +547,7 @@ class Parser(Phase):
         raise self.fail(self.current, self.expected(
             f"`:=`, `+++`, `---` or `<` after `{start.value}`"))
 
+    @traced
     def parse_assignment(self, target):
         """assignment = target ( ":=" | "++=" | "--=" | ... ) expr "$"
         The target has been read already."""
@@ -474,6 +556,7 @@ class Parser(Phase):
         self.expect_end()
         return Assign(target.line, target.col, target, operator, value)
 
+    @traced
     def parse_target(self):
         """target = IDENT [ "(" expr ")" ]"""
         start = self.current
@@ -485,6 +568,7 @@ class Parser(Phase):
         self.expect(")")
         return Index(start.line, start.col, name, index)
 
+    @traced
     def parse_incdec(self):
         """incdec = ( "+++" | "---" ) target "$"
         The postfix form starts with a name: see parse_name_statement."""
@@ -493,6 +577,7 @@ class Parser(Phase):
         self.expect_end()
         return IncDec(start.line, start.col, start.value, True, target)
 
+    @traced
     def parse_promote(self):
         """promote = ( "promote" | "demote" ) target "$" """
         start = self.advance()
@@ -500,6 +585,7 @@ class Parser(Phase):
         self.expect_end()
         return Promote(start.line, start.col, start.value, target)
 
+    @traced
     def parse_condition(self):
         """The expr between a word like test and its block. If it is wrong,
         move to the [ so that the block can still be checked."""
@@ -510,6 +596,7 @@ class Parser(Phase):
                 raise
             return None
 
+    @traced
     def parse_if(self):
         """if_stmt = "test" expr block { "retest" expr block } [ "otherwise" block ]"""
         start = self.advance()
@@ -531,6 +618,7 @@ class Parser(Phase):
             otherwise = self.parse_block()
         return If(start.line, start.col, condition, body, retests, otherwise)
 
+    @traced
     def parse_quiz(self):
         """quiz = "quiz" expr "[" { option } [ "others" "=>" block ] "]" """
         start = self.advance()
@@ -559,6 +647,7 @@ class Parser(Phase):
         self.close_block(opening)
         return Quiz(start.line, start.col, value, options, others)
 
+    @traced
     def parse_option(self):
         """option = "option" literal { ":" literal } "=>" block"""
         start = self.advance()
@@ -578,6 +667,7 @@ class Parser(Phase):
             self.expect("=>")
         return Option(start.line, start.col, values, self.parse_option_block())
 
+    @traced
     def parse_option_block(self):
         """The block of an option or of others."""
         if self.at("["):
@@ -589,6 +679,7 @@ class Parser(Phase):
             self.advance()           # only the [ was forgotten: this is its ]
         return statements
 
+    @traced
     def parse_literal(self):
         """literal = [ "--" ] NUMBER | TEXT"""
         start = self.current
@@ -605,12 +696,14 @@ class Parser(Phase):
             return UnaryOp(start.line, start.col, "--", literal)
         return literal
 
+    @traced
     def parse_while(self):
         """while_loop = "study" expr block"""
         start = self.advance()
         condition = self.parse_condition()
         return While(start.line, start.col, condition, self.parse_block())
 
+    @traced
     def parse_do_while(self):
         """do_while = "homework" block "study" expr "$" """
         start = self.advance()
@@ -620,6 +713,7 @@ class Parser(Phase):
         self.expect_end()
         return DoWhile(start.line, start.col, body, condition)
 
+    @traced
     def parse_roll(self):
         """roll = "roll" IDENT "from" expr "to" expr [ "by" expr ] block"""
         start = self.advance()
@@ -639,6 +733,7 @@ class Parser(Phase):
         body = self.parse_block()
         return Roll(start.line, start.col, counter, first, last, step, body)
 
+    @traced
     def parse_revise(self):
         """revise = "revise" expr "times" block"""
         start = self.advance()
@@ -651,6 +746,7 @@ class Parser(Phase):
                 raise
         return Revise(start.line, start.col, count, self.parse_block())
 
+    @traced
     def parse_output(self):
         """output = ( "announce" | "announce!" | "announce~" ) expr "$" """
         start = self.advance()
@@ -658,6 +754,7 @@ class Parser(Phase):
         self.expect_end()
         return Output(start.line, start.col, start.value, value)
 
+    @traced
     def parse_answer(self):
         """answer = "answer" [ expr ] "$" """
         start = self.advance()
@@ -667,6 +764,7 @@ class Parser(Phase):
         self.expect_end()
         return Answer(start.line, start.col, value)
 
+    @traced
     def parse_single_word(self):
         """report = "report" "$"   and also   "break" "$"   and   "skip" "$" """
         start = self.advance()
@@ -687,7 +785,9 @@ class Parser(Phase):
 
     def parse_binary(self, next_level, *operators):
         """Shared by all the levels of the form:  next { operator next }
-        The loop makes it left to right: 9 -- 4 -- 2 is <9 -- 4> -- 2."""
+        The loop makes it left to right: 9 -- 4 -- 2 is <9 -- 4> -- 2.
+        It is a helper, not a grammar rule, so it is not @traced: in the trace,
+        parse_expr calls parse_or directly."""
         left = next_level()
         while self.at(*operators):
             operator = self.advance()
@@ -696,18 +796,22 @@ class Parser(Phase):
             left = BinaryOp(operator.line, operator.col, operator.value, left, right)
         return left
 
+    @traced
     def parse_expr(self):
         """expr = or_expr { "&" or_expr }"""
         return self.parse_binary(self.parse_or, "&")
 
+    @traced
     def parse_or(self):
         """or_expr = and_expr { "or" and_expr }"""
         return self.parse_binary(self.parse_and, "or")
 
+    @traced
     def parse_and(self):
         """and_expr = not_expr { "and" not_expr }"""
         return self.parse_binary(self.parse_not, "and")
 
+    @traced
     def parse_not(self):
         """not_expr = "not" not_expr | equality"""
         if self.at("not"):
@@ -715,22 +819,27 @@ class Parser(Phase):
             return UnaryOp(start.line, start.col, "not", self.parse_not())
         return self.parse_equality()
 
+    @traced
     def parse_equality(self):
         """equality = relation { ( "?=" | "?!" ) relation }"""
         return self.parse_binary(self.parse_relation, "?=", "?!")
 
+    @traced
     def parse_relation(self):
         """relation = additive { ( "?<" | "?>" | "?<=" | "?>=" ) additive }"""
         return self.parse_binary(self.parse_additive, "?<", "?>", "?<=", "?>=")
 
+    @traced
     def parse_additive(self):
         """additive = term { ( "++" | "--" ) term }"""
         return self.parse_binary(self.parse_term, "++", "--")
 
+    @traced
     def parse_term(self):
         """term = unary { ( "**" | "//" | "%%" ) unary }"""
         return self.parse_binary(self.parse_unary, "**", "//", "%%")
 
+    @traced
     def parse_unary(self):
         """unary = ( "--" | "+++" | "---" ) unary | power"""
         if self.at("--"):
@@ -741,6 +850,7 @@ class Parser(Phase):
             return IncDec(start.line, start.col, start.value, True, self.parse_unary())
         return self.parse_power()
 
+    @traced
     def parse_power(self):
         """power = postfix [ "^^" unary ]
         The right side calls parse_unary, which comes back here, so ^^ goes
@@ -752,6 +862,7 @@ class Parser(Phase):
             return BinaryOp(operator.line, operator.col, "^^", left, right)
         return left
 
+    @traced
     def parse_postfix(self):
         """postfix = primary [ "+++" | "---" ]"""
         node = self.parse_primary()
@@ -760,6 +871,7 @@ class Parser(Phase):
             return IncDec(node.line, node.col, operator, False, node)
         return node
 
+    @traced
     def parse_primary(self):
         """primary = NUMBER | TEXT | "present" | "absent" | "empty" | "newline"
                   | "ask" [ TEXT ] | call | target | "<" expr ">" """
@@ -794,6 +906,7 @@ class Parser(Phase):
                                    f"Use `{symbol}a` inside an expression")
         raise self.fail(start, self.expected("a value"))
 
+    @traced
     def parse_call(self):
         """call = IDENT "<" [ expr { ":" expr } ] ">" """
         start = self.current
@@ -806,6 +919,7 @@ class Parser(Phase):
         self.expect_closing_angle(opening)
         return Call(start.line, start.col, name, args)
 
+    @traced
     def parse_expr_list(self):
         """expr { ":" expr }  -  the inputs of a call or the items of a list"""
         values = [self.parse_expr()]
