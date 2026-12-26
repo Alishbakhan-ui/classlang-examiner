@@ -10,11 +10,12 @@ theme) is kept in st.session_state. The compiler itself is not changed here:
 this file only calls the phases and shows what they return.
 """
 
-import contextlib   # to catch what print_tree prints
 import inspect      # to read the source code of tokens.py
-import io           # a text buffer that print can write into
+import re           # to find the `code` parts in the notes, and rule names
 import sys
 from collections import Counter
+from dataclasses import dataclass, field
+from functools import lru_cache   # to read SPEC.md only once
 from html import escape           # makes < > & safe to show inside HTML
 from pathlib import Path
 
@@ -29,10 +30,12 @@ if str(PROJECT_FOLDER) not in sys.path:
 from compiler import tokens as token_file
 from compiler.ast_nodes import (
     Ask, BinaryOp, Call, Function, Group, IncDec, Index, Literal, Name, Param,
-    Program, UnaryOp, print_tree,
+    Program, UnaryOp,
 )
 from compiler.errors import ErrorHandler
+from compiler.grammar import ARROW, EPSILON, classlang_analysis
 from compiler.lexer import Lexer
+from compiler.ll1 import LL1Parser, input_text, show_token, stack_text
 from compiler.parser import Parser
 
 # The editor with line numbers is an extra package (see requirements.txt).
@@ -43,6 +46,9 @@ except Exception:          # not installed, or it does not fit this Streamlit
     st_ace = None
 
 EDITOR_HEIGHT = 360        # in pixels, the same for both editors
+TRACE_OPEN_DEPTH = 3       # the trace opens this many levels; the deeper ones are closed
+OUTLINE_OPEN_DEPTH = 3     # the same for the Outline view of a parse tree
+STEP_WINDOW = 8            # the LL(1) stack table shows this many steps before and after
 NEW_FILE = "untitled.txt"  # the name shown after a click on New
 
 # The six phases: the name in the Explorer, and the class that does the work.
@@ -295,6 +301,15 @@ CSS = """
 .node.accept ellipse  { fill: var(--n-expression); stroke: var(--l-expression); }
 .node.accept ellipse:last-of-type { fill: none; }       /* the outer circle */
 .node.begin ellipse   { fill: var(--edge);         stroke: var(--edge); }
+/* LL(1) tree and call graph (Step 3B) */
+.node.nonterminal path { fill: var(--n-statement); stroke: var(--l-statement); }
+.node.terminal path    { fill: var(--n-name);      stroke: var(--l-name); }
+.node.todo path        { fill: none;               stroke: var(--muted); }
+.node.function path    { fill: var(--n-program);   stroke: var(--l-program); }
+.node.recursive path   { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2.5; }
+.edge.selfcall path    { stroke: var(--accent); stroke-width: 1.5; }
+.edge.selfcall polygon { stroke: var(--accent); fill: var(--accent); }
+.edge.selfcall text    { fill: var(--accent); font-weight: 600; }
 
 /* The DFA is as wide as the panel, but never so small that it cannot be read */
 .st-key-dfa div:not([height]) > [data-testid="stGraphVizChart"] svg {
@@ -310,22 +325,206 @@ CSS = """
 .legend .expression { background: var(--n-expression); border-color: var(--l-expression); }
 .legend .literal    { background: var(--n-literal);    border-color: var(--l-literal); }
 .legend .name       { background: var(--n-name);       border-color: var(--l-name); }
+.legend .nonterminal { background: var(--n-statement); border-color: var(--l-statement); }
+.legend .terminal    { background: var(--n-name);      border-color: var(--l-name); }
 
 /* The parse tree on "Actual size": a wide tree opens at its middle, where the
    Program node is, and not at the far left. For that an empty box is laid over
    the middle of the tree, and the browser starts there. (Not every browser
    knows this rule. The others start at the left.)
    :not([height]) means: not in fullscreen, where Streamlit sets the size. */
-.st-key-tree-actual div:not([height]) > [data-testid="stGraphVizChart"] {
+:is(.st-key-tree-actual, .st-key-ll1-tree-actual) div:not([height]) > [data-testid="stGraphVizChart"] {
     display: grid; grid-template-columns: max-content; justify-content: safe center; }
-.st-key-tree-actual div:not([height]) > [data-testid="stGraphVizChart"]::before {
+:is(.st-key-tree-actual, .st-key-ll1-tree-actual) div:not([height]) > [data-testid="stGraphVizChart"]::before {
     content: ""; width: min(300px, 100%); justify-self: center;
     scroll-initial-target: nearest; }
-.st-key-tree-actual div:not([height]) > [data-testid="stGraphVizChart"] > *,
-.st-key-tree-actual div:not([height]) > [data-testid="stGraphVizChart"]::before { grid-area: 1 / 1; }
+:is(.st-key-tree-actual, .st-key-ll1-tree-actual) div:not([height]) > [data-testid="stGraphVizChart"] > *,
+:is(.st-key-tree-actual, .st-key-ll1-tree-actual) div:not([height]) > [data-testid="stGraphVizChart"]::before {
+    grid-area: 1 / 1; }
 /* The parse tree on "Fit to screen": small enough to be seen in one piece */
-.st-key-tree-fit div:not([height]) > [data-testid="stGraphVizChart"] svg {
+:is(.st-key-tree-fit, .st-key-ll1-tree-fit, .st-key-callgraph) div:not([height]) > [data-testid="stGraphVizChart"] svg {
     max-width: 100%; height: auto; max-height: 70vh; max-height: 70svh; }
+[class*="st-key-ll1-tree-"], .st-key-callgraph { align-items: center; }
+
+/* ----- The Parser tab (Step 3B) ----- */
+/* Its sub-tabs sit inside the Output tab, which already scrolls: they take
+   their natural height and do not stretch or scroll a second time. */
+.st-key-parser-tabs, .st-key-parser-tabs [data-testid="stTabs"],
+.st-key-parser-tabs [data-testid="stTabs"] > div { flex: none; height: auto; }
+.st-key-parser-tabs [data-testid="stTabPanel"] { overflow: visible; padding: 0.75rem 0 0; }
+.st-key-parser-tabs [role="tablist"] { padding: 0; }
+[data-testid="stTabPanel"] h3 { font-size: 0.875rem; font-weight: 600; margin: 0.25rem 0 0; padding: 0; }
+.hint { color: var(--muted); font-size: var(--small); margin: 0; }
+.hint code, .why code, .stepcard code { font-family: var(--mono); }
+
+/* A big table scrolls inside its own box, and its headings stay in view */
+.scrollbox { max-height: 60vh; max-height: 60svh; overflow: auto; border: 1px solid var(--border);
+             border-radius: var(--radius); }
+.scrollbox .grid th { top: 0; z-index: 1; }
+.sets th[scope="row"] { font-family: var(--mono); font-weight: 600; color: var(--text);
+                        position: static; background: none; white-space: nowrap; }
+.sets td.code { white-space: normal; word-spacing: 0.25rem; }
+
+/* Grammar rules and the notes of every change */
+.rules { font-family: var(--mono); font-size: var(--small); line-height: 1.6; overflow-x: auto;
+         background: var(--bar); border: 1px solid var(--border); border-radius: var(--radius);
+         padding: 0.5rem 0.75rem; }
+.rules div { padding: 0 0.25rem 0 1.75rem; text-indent: -1.5rem; border-radius: 3px; }
+.rules div:has(> .no) { padding-left: 3rem; text-indent: -2.75rem; }   /* numbered */
+.rules .no { display: inline-block; width: 2.25rem; margin-right: 0.5rem; text-align: right;
+             color: var(--muted); text-indent: 0; }
+.notes { display: grid; gap: 0.5rem; }
+.note { border: 1px solid var(--border); border-radius: var(--radius); padding: 0.5rem 0.75rem;
+        font-size: var(--small); }
+.note .head { display: flex; align-items: center; gap: 0.5rem; }
+.note .head .no { color: var(--muted); min-width: 1.25rem; }
+.note .head b { font-family: var(--mono); font-weight: 600; }
+.note .chip { margin-left: auto; color: var(--muted); }
+.note .why { margin: 0.25rem 0 0.375rem; }
+/* Before and After side by side; on a narrow screen After goes below */
+.note .change { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+.note .change > div > span { display: block; color: var(--muted); margin-bottom: 0.125rem; }
+.note .change .rules { padding: 0.375rem 0.5rem; height: calc(100% - 1.5rem); }
+.note .change i { color: var(--muted); }
+
+/* The symbols of a rule: rule names, tokens and ε each look different */
+.g-nt  { color: var(--keyword); font-weight: 600; }
+.g-t   { color: var(--operator); font-family: var(--mono); }
+.g-eps { color: var(--number); font-weight: 700; font-style: italic; padding: 0 0.125rem; }
+.g-or  { color: var(--muted); }
+.rules div.used { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+.used-key { padding: 0 0.375rem; border-radius: 3px; background: var(--accent-soft);
+            color: var(--accent); font-weight: 700; }
+.legend.names b { color: var(--keyword); font-family: var(--mono); }
+
+/* The rows of controls above a tree, the grammar and the table */
+:is(.st-key-rd-controls, .st-key-ll1-controls, .st-key-grammar-controls,
+    .st-key-table-controls) { flex-wrap: wrap; gap: 0.5rem 1rem; }
+.st-key-grammar-controls [data-testid="stTextInput"] { flex: 1 1 14rem; min-width: 12rem; }
+[data-testid="stExpander"] summary p { font-size: 0.875rem; font-weight: 600; }
+
+/* The Outline view of a tree: boxes that open and close, like the trace */
+.outline { font-size: var(--small); line-height: 1.7; overflow: auto; max-height: 70vh;
+           max-height: 70svh; border: 1px solid var(--border); border-radius: var(--radius);
+           padding: 0.375rem 0.5rem; }
+.outline summary { cursor: pointer; white-space: nowrap; }
+.outline .kids { margin-left: 0.4375rem; padding-left: 0.875rem; border-left: 1px solid var(--border); }
+.outline .leaf { white-space: nowrap; padding-left: 1.0625rem; }   /* under the text, not the ▸ */
+.outline .box { border: 1px solid; border-radius: 3px; padding: 0 0.375rem; }
+.outline .detail { font-family: var(--mono); color: var(--muted); }
+.outline .box.program     { background: var(--n-program);    border-color: var(--l-program); }
+.outline .box.statement   { background: var(--n-statement);  border-color: var(--l-statement); }
+.outline .box.expression  { background: var(--n-expression); border-color: var(--l-expression); }
+.outline .box.literal     { background: var(--n-literal);    border-color: var(--l-literal); }
+.outline .box.name        { background: var(--n-name);       border-color: var(--l-name); }
+.outline .box.nonterminal { background: var(--n-statement);  border-color: var(--l-statement); }
+.outline .box.terminal    { background: var(--n-name);       border-color: var(--l-name);
+                            font-family: var(--mono); }
+.outline .box.group       { border-color: transparent; color: var(--muted); padding: 0; }
+.outline .box.todo        { border-style: dashed; border-color: var(--muted); color: var(--muted); }
+
+/* Pseudo-code cards: as many side by side as fit */
+.pseudos { display: grid; grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr)); gap: 0.5rem;
+           align-items: start; }
+.pseudo { border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden;
+          background: var(--panel); }
+.pseudo .head { display: flex; justify-content: space-between; gap: 0.5rem; background: var(--bar);
+                padding: 0.25rem 0.625rem; font-size: var(--small);
+                border-bottom: 1px solid var(--border); }
+.pseudo .head code { font-family: var(--mono); font-weight: 600; }
+.pseudo .head span { color: var(--muted); white-space: nowrap; }
+.pseudo .rule { padding: 0.375rem 0.625rem 0; color: var(--muted); font: var(--small)/1.5 var(--mono);
+                overflow-wrap: anywhere; }
+.pseudo .code { padding: 0.375rem 0.625rem 0.625rem; font: var(--small)/1.6 var(--mono); }
+/* each level goes 4 characters in; a line that wraps goes on 2 more characters in */
+.pseudo .code div { padding-left: calc(var(--d) * 4ch + 2ch); text-indent: -2ch; }
+.pseudo .code b { color: var(--accent); font-weight: 700; }
+
+/* The title bar of the Output panel, with the Focus button */
+.st-key-output-bar { background: var(--bar); border-bottom: 1px solid var(--border);
+                     padding: 0 0.25rem 0 0.75rem; min-height: 2rem; gap: 0.5rem; flex-wrap: nowrap; }
+.st-key-output-bar h2 { font-size: var(--small); font-weight: 600; white-space: nowrap; }
+.st-key-output-bar > :last-child { margin-left: auto; }
+.st-key-output-bar button { min-height: 1.625rem; padding: 0 0.5rem; color: var(--text); }
+.st-key-output-bar button:hover { color: var(--accent); background: var(--accent-soft); }
+.st-key-output-bar button p { font-size: var(--small); }
+
+/* The drop-down list and the search box in the colours of the theme */
+:is([data-testid="stSelectbox"], [data-testid="stTextInput"]) [data-testid="stWidgetLabel"] p {
+    color: var(--text); }
+[data-testid="stSelectbox"] [role="group"], [data-testid="stTextInput"] [data-baseweb="input"] {
+    background: var(--panel); border-color: var(--border); }
+[data-testid="stSelectbox"] [role="group"]:focus-within,
+[data-testid="stTextInput"] [data-baseweb="input"]:focus-within { border-color: var(--accent); }
+:is([data-testid="stSelectbox"], [data-testid="stTextInput"]) input {
+    color: var(--text); background: transparent; }
+:is([data-testid="stSelectbox"], [data-testid="stTextInput"]) input::placeholder { color: var(--muted); }
+:is([data-testid="stSelectbox"], [data-testid="stTextInput"]) svg { color: var(--muted); }
+[data-testid="stSelectboxVirtualDropdown"] { background: var(--panel); color: var(--text);
+                                            border: 1px solid var(--border); }
+[data-testid="stSelectboxVirtualDropdown"] [role="option"] { color: var(--text); }
+[data-testid="stSelectboxVirtualDropdown"] [role="option"]:is(:hover, [data-focused], [data-selected]) {
+    background: var(--accent-soft); }
+
+@media (max-width: 700px) { .note .change { grid-template-columns: 1fr; } }
+
+/* Green and red banners: the words say it too, not only the colour */
+.banner { border: 1px solid; border-radius: var(--radius); padding: 0.5rem 0.75rem;
+          font-size: 0.875rem; }
+.banner b { margin-right: 0.5rem; font-weight: 600; }
+.banner.good { border-color: var(--green); color: var(--text);
+               background: color-mix(in srgb, var(--green) 10%, var(--panel)); }
+.banner.good b { color: var(--green); }
+.banner.bad { border-color: var(--red); background: var(--red-bg); }
+.banner.bad b { color: var(--red); }
+.banner code { display: block; font-family: var(--mono); font-size: var(--small); }
+
+/* The LL(1) table M: the top row and the first column stay in view */
+.mtable { border-collapse: separate; border-spacing: 0; font-size: var(--small);
+          font-family: var(--mono); }
+.mtable th, .mtable td { padding: 0.25rem 0.5rem; border-bottom: 1px solid var(--border);
+                         border-right: 1px solid var(--line); text-align: center;
+                         white-space: nowrap; min-width: 2rem; }
+.mtable thead th { position: sticky; top: 0; z-index: 2; background: var(--bar);
+                   color: var(--muted); font-weight: 600; }
+.mtable th[scope="row"] { position: sticky; left: 0; z-index: 1; background: var(--panel);
+                          text-align: left; font-weight: 600; color: var(--text);
+                          border-right: 1px solid var(--border); }
+.mtable thead .corner { left: 0; z-index: 3; text-align: left; }
+.mtable td { color: var(--muted); }
+.mtable td.used, .used-key { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+.used-key { padding: 0 0.375rem; border-radius: 3px; font-family: var(--mono); }
+.mtable td.conflict { background: var(--red-bg); color: var(--red); font-weight: 700; }
+
+/* The recursive descent trace: boxes in boxes, with a line for each level */
+.trace { font-family: var(--mono); font-size: var(--small); line-height: 1.55; overflow-x: auto;
+         border: 1px solid var(--border); border-radius: var(--radius); padding: 0.375rem 0.5rem;
+         max-height: 60vh; max-height: 60svh; overflow-y: auto; }
+.trace summary { cursor: pointer; white-space: nowrap; }
+.trace summary code { color: var(--keyword); }
+.trace summary span { color: var(--muted); margin-left: 0.75rem; }
+.trace .kids { margin-left: 0.4375rem; padding-left: 0.875rem; border-left: 1px solid var(--border); }
+.trace .tok { color: var(--muted); white-space: nowrap; }
+.trace .tok code { color: var(--string); }
+
+/* The LL(1) stack: Prev, the slider and Next on one line, then the current step */
+.st-key-stepper { gap: 0.75rem; }
+.st-key-stepper [data-testid="stSlider"] { flex: 1 1 8rem; min-width: 8rem; }
+.stepcard { display: grid; grid-template-columns: max-content 1fr; gap: 0.375rem 0.75rem;
+            align-items: baseline; border: 1px solid var(--border); border-radius: var(--radius);
+            padding: 0.625rem 0.75rem; font-size: var(--small); }
+.stepcard .label { color: var(--muted); }
+.stepcard .symbols { display: flex; flex-wrap: wrap; gap: 0.25rem; font-family: var(--mono); }
+.stepcard .symbols span { border: 1px solid var(--border); border-radius: 3px; padding: 0 0.375rem;
+                          background: var(--bar); }
+.stepcard .symbols .top { border-color: var(--accent); background: var(--accent-soft);
+                          font-weight: 700; }
+.stepcard .symbols .more { border: 0; background: none; color: var(--muted); }
+.stepcard .action { font-family: var(--mono); font-weight: 600; }
+.steps td.code { white-space: normal; overflow-wrap: anywhere; }
+.steps tr.now td { background: var(--accent-soft); font-weight: 600; }
+.steps tr.now td.num { color: var(--accent); }
+.steps tr.failed td { color: var(--red); }
 
 /* Status bar: always at the bottom of the window */
 .statusbar { position: fixed; inset: auto 0 0 0; z-index: 5; display: flex; flex-wrap: wrap;
@@ -361,16 +560,25 @@ CSS = """
 [data-testid="stTextInputRootElement"] * { background: transparent; color: var(--text); }
 [data-testid="stTextInputRootElement"] input::placeholder { color: var(--muted); opacity: 1; }
 [data-testid="stExpander"] details { border-color: var(--border); background: transparent; }
+[data-testid="stExpander"] summary { background: var(--bar); color: var(--text); }
 [data-testid="stExpander"] summary:hover { color: var(--accent); }
+/* the track of a switch: visible when off, the accent colour when on */
+[data-testid="stCheckbox"] label:has(input[role="switch"]) > span + div { background: var(--muted); }
+[data-testid="stCheckbox"] label[data-selected]:has(input[role="switch"]) > span + div {
+    background: var(--accent); }
+/* the (?) after a switch: in the muted text colour of the theme */
+[data-testid="stTooltipIcon"] [data-testid="stTooltipHoverTarget"] svg.icon { stroke: var(--muted); }
 [data-testid="stCode"] pre, [data-testid="stCode"] code { background: var(--bar); color: var(--text); }
 [data-testid="stCaptionContainer"] { color: var(--muted); opacity: 1; }
 [data-testid="stSkipToContent"] { background: var(--panel); color: var(--accent); }
 [data-testid="stElementToolbarButtonContainer"] { background: var(--panel); }
 
 /* Code and numbers: every digit equally wide, and a zero that is not an O */
-.grid, .issue pre, .screen, .counts, .statusbar, textarea {
+.grid, .issue pre, .screen, .counts, .statusbar, textarea, .mtable, .rules, .stepcard, .count,
+.pseudo, .outline {
     font-variant-numeric: tabular-nums slashed-zero; }
-[data-testid="stGraphVizChart"], [data-testid="stTabPanel"], .screen, .st-key-files {
+[data-testid="stGraphVizChart"], [data-testid="stTabPanel"], .screen, .st-key-files,
+.scrollbox, .trace, .rules, .outline, .pseudo .code {
     scrollbar-width: thin; scrollbar-color: var(--edge) transparent; }
 
 /* A clear ring around whatever the keyboard is on. It is drawn on the inside
@@ -380,6 +588,7 @@ button:focus-visible, summary:focus-visible, a:focus-visible,
     outline: 2px solid var(--accent) !important; outline-offset: 2px; box-shadow: none !important; }
 [data-testid="stTextAreaRootElement"]:has(:focus-visible),
 .screen:focus-visible, [data-testid="stTabPanel"]:focus-visible, .st-key-files:focus-visible,
+.scrollbox:focus-visible, .trace:focus-visible, .outline:focus-visible,
 [data-testid="stGraphVizChart"]:focus-visible, .st-key-files button:focus-visible,
 [role="tab"]:focus-visible {
     outline: 2px solid var(--accent) !important; outline-offset: -2px; box-shadow: none !important; }
@@ -405,6 +614,14 @@ button:focus-visible, summary:focus-visible, a:focus-visible,
     * { animation: none !important; transition: none !important; } }
 """
 
+# Focus mode: only the column with the Output panel is shown, at full width.
+# The other columns are hidden and not removed, so the editor keeps its code.
+FOCUS_CSS = """
+.st-key-workspace [data-testid="stColumn"]:not(:has(.st-key-panel-output)) { display: none; }
+.st-key-workspace [data-testid="stColumn"]:has(.st-key-panel-output) {
+    flex: 1 1 100% !important; width: 100% !important; max-width: none !important; }
+"""
+
 # The look of both graphs. There are no colours here: every node has a class,
 # and the CSS above gives the class its colours.
 GRAPH_STYLE = """
@@ -419,6 +636,11 @@ GRAPH_STYLE = """
 TREE_STYLE = GRAPH_STYLE + """
     rankdir=TB; splines=line; ordering=out; nodesep=0.2; ranksep=0.45;
     edge [arrowhead=none, tailport=s, headport=n];
+"""
+
+# The call graph of the recursive descent parser: from top to bottom.
+CALL_STYLE = GRAPH_STYLE + """
+    rankdir=TB; nodesep=0.25; ranksep=0.3;
 """
 
 # The tokenizer DFA, as DOT text. Double circles are accepting states.
@@ -532,9 +754,20 @@ def compile_source():
     source = st.session_state.source
     errors = ErrorHandler(source)
     tokens = Lexer(errors).run(source)
-    tree = Parser(errors).run(tokens)      # parse even after lexical errors
+    # trace=True records the trace for the Parser tab. The tree stays the same.
+    parser = Parser(errors, trace=True)
+    tree = parser.run(tokens)              # parse even after lexical errors
+    # Step 3B: the textbook LL(1) parser runs next to the real one. It has its
+    # own ErrorHandler, so its message is not counted as a Syntax error.
+    ll1_errors = ErrorHandler(source)
+    ll1 = LL1Parser(ll1_errors).run(tokens)
+    st.session_state.ll1_step = 1          # the stack table starts at step 1
+    # A new program has other statements: both trees show the whole program again
+    for key in ["rd_part", "ll1_part"]:
+        st.session_state.pop(key, None)
     st.session_state.result = {
-        "source": source, "tokens": tokens, "tree": tree, "errors": errors}
+        "source": source, "tokens": tokens, "tree": tree, "errors": errors,
+        "parser": parser, "ll1": ll1, "ll1_errors": ll1_errors}
 
 
 # ---------------------------------------------------------------------------
@@ -652,14 +885,6 @@ def issue_box(errors, message):
             f'<pre>{escape(code)}</pre></div>')
 
 
-def tree_text(tree):
-    """The text that print_tree prints, as a string."""
-    buffer = io.StringIO()
-    with contextlib.redirect_stdout(buffer):   # print writes into the buffer
-        print_tree(tree)
-    return buffer.getvalue()
-
-
 def node_kind(node):
     """The kind of a node in the parse tree, which decides its colour."""
     if isinstance(node, (Program, Function, Param)):
@@ -687,29 +912,802 @@ def dot_text(text):
     return text.replace("\\", "\\\\").replace('"', '\\"').replace("&", "&amp;")
 
 
-def tree_dot(tree):
-    """The parse tree as DOT text, the language that Graphviz draws."""
+# ---------------------------------------------------------------------------
+# 3b. Builders for the Parser tab (Step 3B)
+# ---------------------------------------------------------------------------
+def code_marks(text):
+    """Text with `code` in it: escape it, then show the `code` parts as code."""
+    return re.sub(r"`([^`]+)`", r"<code>\1</code>", escape(text))
+
+
+def trace_html(trace, open_all):
+    """The recursive descent trace: every parse function is a box that opens
+    and closes (<details>), with the functions it called and the tokens it
+    read inside it. The first levels are open, the deeper ones closed."""
+    parts = []
+    for event in trace:
+        if event.kind == "enter":
+            is_open = " open" if open_all or event.depth < TRACE_OPEN_DEPTH else ""
+            parts.append(f'<details{is_open}><summary><code>{event.name}</code>'
+                         f'<span>line {event.line}</span></summary><div class="kids">')
+        elif event.kind == "exit":
+            parts.append("</div></details>")
+        else:                                  # a token that was read
+            parts.append(f'<div class="tok">match <code>{escape(event.name)}</code></div>')
+    return f'<div class="trace">{"".join(parts)}</div>'
+
+
+def trace_summary(parser):
+    """One line: how many calls, tokens and levels the trace has."""
+    calls = sum(event.kind == "enter" for event in parser.trace)
+    matches = sum(event.kind == "match" for event in parser.trace)
+    deepest = max((event.depth for event in parser.trace), default=0)
+    return (f'<div class="count">{plural(calls, "call")} of parse functions, '
+            f'{plural(matches, "token")} matched, {deepest + 1} levels deep</div>')
+
+
+def call_graph_dot(parser):
+    """Which parse function called which, and how often. A function that calls
+    itself gets a thick outline and a loop."""
+    names = []                                 # in the order they were first called
+    for event in parser.trace:
+        if event.kind == "enter" and event.name not in names:
+            names.append(event.name)
+    lines = []
+    for name in names:
+        look = "recursive" if name in parser.self_calls else "function"
+        lines.append(f'"{name}" [class={look}];')
+    for (caller, called), count in parser.call_counts.items():
+        look = "selfcall" if caller == called else "call"
+        lines.append(f'"{caller}" -> "{called}" [label=" {count}", class={look}];')
+    return "digraph calls {" + CALL_STYLE + "\n".join(lines) + "}"
+
+
+# ----- Names, symbols and rules for the Grammar, FIRST / FOLLOW and LL(1) Table tabs -----
+
+# "Textbook names": the expression rules get the letters of the textbook grammar
+#     E -> T E'     E' -> + T E' | ε     T -> F T'     T' -> * F T' | ε     F -> ( E ) | id
+TEXTBOOK_NAMES = {
+    "Additive": "E", "Additive'": "E'",
+    "Term": "T", "Term'": "T'",
+    "Primary": "F", "Primary'": "F'", "Primary''": "F''",
+}
+# One switch in each of the three sub-tabs. They always show the same value.
+NAME_SWITCHES = ["names_grammar", "names_sets", "names_table"]
+# Finds a whole rule name: Term, but not the Term inside Term' or Terms.
+NAME_PATTERN = re.compile(r"(?<![\w'])(" + "|".join(
+    re.escape(name) for name in sorted(TEXTBOOK_NAMES, key=len, reverse=True)) + r")(?![\w'])")
+
+
+def textbook_names():
+    """Is "Textbook names" switched on?"""
+    return bool(st.session_state.get(NAME_SWITCHES[0]))
+
+
+def copy_names_switch(changed):
+    """One switch was clicked: give the other two the same value."""
+    for key in NAME_SWITCHES:
+        st.session_state[key] = st.session_state[changed]
+
+
+def names_switch(key):
+    """The "Textbook names" switch of one sub-tab."""
+    st.toggle("Textbook names", key=key, on_change=copy_names_switch, args=(key,),
+              help="Show the expression rules with the letters E, T and F of the textbook.")
+
+
+def rename(symbol, on):
+    """The textbook letter of a rule name, when the switch is on."""
+    return TEXTBOOK_NAMES.get(symbol, symbol) if on else symbol
+
+
+def rename_text(text, on):
+    """The same as rename, for every rule name inside a sentence."""
+    if not on:
+        return text
+    return NAME_PATTERN.sub(lambda match: TEXTBOOK_NAMES[match.group(1)], text)
+
+
+def names_legend():
+    """What the letters mean: E = Additive ..."""
+    items = "".join(f"<span><b>{short}</b> = {escape(name)}</span>"
+                    for name, short in TEXTBOOK_NAMES.items())
+    return f'<div class="legend names">{items}</div>'
+
+
+def all_nonterminals(analysis):
+    """Every rule name of every step, to tell them apart from the terminals."""
+    names = set(analysis.original) | set(analysis.without_recursion) | set(analysis.final)
+    for note in analysis.recursion_notes + analysis.factoring_notes + analysis.unreachable_notes:
+        for line in note.before + note.after:
+            names.add(line.split(f" {ARROW} ")[0])
+    return names
+
+
+def symbol_html(symbol, nonterminals, on):
+    """One grammar symbol in its colour: rule name, token, or ε."""
+    if symbol == EPSILON:
+        return '<span class="g-eps" title="ε: the empty string">ε</span>'
+    if symbol in nonterminals:
+        return f'<span class="g-nt">{escape(rename(symbol, on))}</span>'
+    return f'<span class="g-t">{escape(symbol)}</span>'
+
+
+def rule_html(name, alternatives, nonterminals, on, number=None, used=False):
+    """One rule (or one numbered production) as a line of coloured symbols."""
+    right = ' <span class="g-or">|</span> '.join(
+        " ".join(symbol_html(s, nonterminals, on) for s in alternative)
+        or symbol_html(EPSILON, nonterminals, on)
+        for alternative in alternatives)
+    label = f'<span class="no">{number}</span>' if number is not None else ""
+    look = ' class="used"' if used else ""
+    return (f"<div{look}>{label}{symbol_html(name, nonterminals, on)} "
+            f'<span class="g-or">{ARROW}</span> {right}</div>')
+
+
+def rule_text(name, alternatives, on):
+    """The same rule as plain text, which the search box looks in."""
+    right = " | ".join(" ".join(rename(s, on) for s in alt) or EPSILON for alt in alternatives)
+    return f"{rename(name, on)} {ARROW} {right}"
+
+
+def split_rule(line):
+    """A rule line of a note, "A → x y | ε", back into (A, [[x, y], []])."""
+    name, right = line.split(f" {ARROW} ", 1)
+    alternatives = []
+    for alternative in right.split(" | "):
+        symbols = alternative.split()
+        alternatives.append([] if symbols == [EPSILON] else symbols)
+    return name, alternatives
+
+
+def rules_box(rows):
+    """Rule lines in one box, or a quiet message when the search found none."""
+    rows = "".join(rows)
+    if not rows:
+        return empty_box("No match", "No rule here has that text.")
+    return f'<div class="rules">{rows}</div>'
+
+
+def matches(query, text, on):
+    """Does the search text appear in this rule? Both names count: with
+    "Textbook names" on, E and Additive both find the rule E."""
+    return not query or query in text.lower() or query in rename_text(text, on).lower()
+
+
+def count_text(shown, total, word):
+    """58 rules, or 3 of 58 rules while searching."""
+    return plural(total, word) if shown == total else f"{shown} of {plural(total, word)}"
+
+
+def note_cards(notes, nonterminals, on, query):
+    """One card per change: the rule, the step, its note, and Before | After
+    side by side. Returns (HTML, how many cards are shown)."""
+    cards = []
+    for number, note in enumerate(notes, start=1):
+        words = " ".join([note.nonterminal, note.step, note.reason] + note.before + note.after)
+        if not matches(query, words, on):
+            continue
+        before = "".join(rule_html(*split_rule(line), nonterminals, on) for line in note.before)
+        after = "".join(rule_html(*split_rule(line), nonterminals, on) for line in note.after)
+        cards.append(
+            f'<div class="note"><div class="head"><span class="no">{number}</span>'
+            f'<b>{escape(rename(note.nonterminal, on))}</b><span class="chip">{note.step}</span></div>'
+            f'<div class="why">{code_marks(rename_text(note.reason, on))}</div>'
+            f'<div class="change"><div><span>Before</span><div class="rules">{before}</div></div>'
+            f'<div><span>After</span><div class="rules">{after or "<i>removed</i>"}</div></div>'
+            "</div></div>")
+    if not cards:
+        return empty_box("No match", "No change here has that text."), 0
+    return f'<div class="notes">{"".join(cards)}</div>', len(cards)
+
+
+def used_productions(result):
+    """The numbers of the productions that the LL(1) parser used for this
+    program. They are at the start of an action: "103: Expr → OrExpr Expr'"."""
+    numbers = set()
+    if result is not None:
+        for step in result["ll1"].steps:
+            head = step.action.split(":")[0]
+            if head.isdigit():
+                numbers.add(int(head))
+    return numbers
+
+
+def set_text(symbols, analysis):
+    """A FIRST or FOLLOW set in the order of the table columns, ε last."""
+    order = analysis.terminals + [EPSILON]
+    return "  ".join(symbol for symbol in order if symbol in symbols)
+
+
+def first_follow_html(analysis, on):
+    """The table Non-terminal | Nullable | FIRST | FOLLOW."""
+    rows = ""
+    for name in analysis.nonterminals:
+        nullable = "yes" if name in analysis.nullable else "no"
+        rows += (f'<tr><th scope="row">{escape(rename(name, on))}</th><td>{nullable}</td>'
+                 f'<td class="code">{escape(set_text(analysis.first[name], analysis))}</td>'
+                 f'<td class="code">{escape(set_text(analysis.follow[name], analysis))}</td></tr>')
+    return ('<div class="scrollbox" tabindex="0"><table class="grid sets"><thead><tr>'
+            '<th>Non-terminal</th><th>Nullable</th><th>FIRST</th><th>FOLLOW</th>'
+            f'</tr></thead><tbody>{rows}</tbody></table></div>')
+
+
+def conflict_banner(analysis):
+    """Green when the table has no conflicts, red with every conflict if not."""
+    if not analysis.conflicts:
+        return ('<div class="banner good"><b>✓ 0 conflicts</b>Every cell of the table has '
+                'at most one production, so the grammar is LL(1).</div>')
+    cells = "".join(f'<code>M[{escape(name)}, {escape(terminal)}] = '
+                    f'{" or ".join(str(n) for n in numbers)}</code>'
+                    for (name, terminal), numbers in analysis.conflicts.items())
+    return (f'<div class="banner bad"><b>✗ {plural(len(analysis.conflicts), "conflict")}</b>'
+            f'These cells have more than one production: {cells}</div>')
+
+
+def ll1_table_html(analysis, used_cells, used_only, on):
+    """The table M[A, a]: a row for each non-terminal, a column for each
+    terminal, and in each cell the number of the production to use. The cells
+    that the current program used are highlighted. Hover a number to see the
+    production. "Used rows only" also leaves out the columns that are empty."""
+    rows = analysis.nonterminals
+    columns = analysis.terminals
+    if used_only:
+        used_rows = {name for name, _ in used_cells}
+        rows = [name for name in rows if name in used_rows]
+        columns = [t for t in columns if any((name, t) in analysis.table for name in rows)]
+    head = '<th scope="col" class="corner">A \\ a</th>' + "".join(
+        f'<th scope="col">{escape(terminal)}</th>' for terminal in columns)
+    body = ""
+    for name in rows:
+        cells = ""
+        for terminal in columns:
+            numbers = analysis.table.get((name, terminal))
+            if not numbers:
+                cells += "<td></td>"
+                continue
+            look = "used" if (name, terminal) in used_cells else ""
+            if len(numbers) > 1:
+                look += " conflict"
+            hint = rename_text(" or ".join(analysis.production(n) for n in numbers), on)
+            cells += (f'<td class="{look}" title="{escape(hint)}">'
+                      f'{" / ".join(str(n) for n in numbers)}</td>')
+        body += f'<tr><th scope="row">{escape(rename(name, on))}</th>{cells}</tr>'
+    return ('<div class="scrollbox" tabindex="0"><table class="mtable">'
+            f'<thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>')
+
+
+def step_rows(steps, current):
+    """Rows of the table Step | Stack | Input | Action. The current step is marked."""
+    rows = ""
+    for step in steps:
+        is_now = step.number == current
+        number = f"▶ {step.number}" if is_now else str(step.number)
+        look = "now" if is_now else ""
+        if step.action.startswith("error"):
+            look += " failed"
+        rows += (f'<tr class="{look}"><td class="num">{number}</td>'
+                 f'<td class="code">{escape(stack_text(step.stack))}</td>'
+                 f'<td class="code">{escape(input_text(step.remaining, 8))}</td>'
+                 f'<td class="code">{escape(step.action)}</td></tr>')
+    return ('<table class="grid steps"><thead><tr><th class="num">Step</th>'
+            '<th>Stack (top first)</th><th>Input</th><th>Action</th></tr></thead>'
+            f'<tbody>{rows}</tbody></table>')
+
+
+def step_card(step):
+    """The state at one step: the stack as boxes (the top one marked), the
+    input that is left, and what the parser does."""
+    stack = "".join(f'<span class="{"top" if i == 0 else ""}">{escape(symbol)}</span>'
+                    for i, symbol in enumerate(step.stack))
+    tokens = "".join(f'<span class="{"top" if i == 0 else ""}">{escape(show_token(token))}</span>'
+                     for i, token in enumerate(step.remaining[:12]))
+    if len(step.remaining) > 12:
+        tokens += f'<span class="more">+{len(step.remaining) - 12} more</span>'
+    return (f'<div class="stepcard"><div class="label">Stack, top first</div>'
+            f'<div class="symbols">{stack}</div>'
+            f'<div class="label">Input, next token first</div><div class="symbols">{tokens}</div>'
+            f'<div class="label">Action</div><div class="action">{escape(step.action)}</div></div>')
+
+
+# ----- Parse trees: the same three views for both trees -----
+@dataclass
+class ViewNode:
+    """One box of a tree as it is shown. Both parse trees are turned into
+    ViewNodes first, so that one set of functions draws either of them as a
+    picture, an outline or text."""
+    title: str                     # the first line: VarDecl, Expr, IDENTIFIER ...
+    detail: str = ""               # the second line: marks total, or the token
+    kind: str = "statement"        # the CSS class that gives the colour
+    children: list = field(default_factory=list)
+
+    def label(self):
+        return f"{self.title} {self.detail}".strip()
+
+
+def rd_view(node):
+    """The syntax tree of parser.py as ViewNodes. "VarDecl marks i" becomes the
+    two lines VarDecl / marks i, like before."""
+    title, _, detail = node.label().partition(" ")
+    kind = "group" if isinstance(node, Group) else node_kind(node)
+    return ViewNode(title, detail, kind,
+                    [rd_view(child) for child in node.children() if child is not None])
+
+
+def matched_nothing(node, analysis):
+    """True for ε, and for a rule of the LL(1) tree that only has ε below it."""
+    if node.symbol == EPSILON:
+        return True
+    if node.symbol not in analysis.final or not node.children:
+        return False
+    return all(matched_nothing(child, analysis) for child in node.children)
+
+
+def kept_children(node, analysis):
+    """The children that Compact keeps: the ones that matched a token."""
+    return [child for child in node.children if not matched_nothing(child, analysis)]
+
+
+def chain_label(chain):
+    """A folded chain of rules on two lines:  Expr → OrExpr  /  → … → Primary"""
+    if len(chain) == 1:
+        return chain[0], ""
+    first = f"{chain[0]} {ARROW} {chain[1]}"
+    if len(chain) == 2:
+        return first, ""
+    if len(chain) == 3:
+        return first, f"{ARROW} {chain[2]}"
+    return first, f"{ARROW} … {ARROW} {chain[-1]}"
+
+
+def ll1_view(node, analysis, compact):
+    """The LL(1) tree as ViewNodes. With compact, leave out ε and the rules
+    that matched nothing, and fold a chain of rules that each have only one
+    rule below them into one box: Expr → OrExpr → … → Primary."""
+    if node.symbol == EPSILON:
+        return ViewNode(EPSILON, kind="group")
+    if node.symbol not in analysis.final:                    # a terminal
+        if node.token is None:                               # not reached: after an error
+            return ViewNode(node.symbol, kind="todo")
+        detail = show_token(node.token) if node.token.value != node.symbol else ""
+        return ViewNode(node.symbol, detail, "terminal")
+    if not node.children:                                    # not reached: after an error
+        return ViewNode(node.symbol, kind="todo")
+    if not compact:
+        return ViewNode(node.symbol, kind="nonterminal",
+                        children=[ll1_view(child, analysis, False) for child in node.children])
+    chain = [node.symbol]
+    kept = kept_children(node, analysis)
+    while len(kept) == 1 and kept[0].symbol in analysis.final and kept[0].children:
+        node = kept[0]                                       # go one rule down the chain
+        chain.append(node.symbol)
+        kept = kept_children(node, analysis)
+    title, detail = chain_label(chain)
+    return ViewNode(title, detail, "nonterminal",
+                    [ll1_view(child, analysis, True) for child in kept])
+
+
+def view_dot(root):
+    """A ViewNode tree as DOT text, the language that Graphviz draws."""
     lines = []
 
-    def add(node):
-        """Add one node and everything below it. Returns its name in DOT."""
-        name = f"n{len(lines)}"               # every node needs its own name
-        # Two lines, "VarDecl" and "marks x", make a narrow box
-        first, _, rest = node.label().partition(" ")
-        label = dot_text(first) + ("\\n" + dot_text(rest) if rest else "")
-        if isinstance(node, Group):           # Condition, Body: only text, no box
+    def add(view):
+        """Add one box and everything below it. Returns its name in DOT."""
+        name = f"n{len(lines)}"                              # every box needs its own name
+        label = dot_text(view.title) + ("\\n" + dot_text(view.detail) if view.detail else "")
+        if view.kind == "group":                             # Condition, Body, ε: only text
             look = 'class=group, shape=plaintext, style=""'
+        elif view.kind == "todo":                            # never reached: dashed
+            look = 'class=todo, style="rounded,dashed"'
         else:
-            look = f"class={node_kind(node)}"
+            look = f"class={view.kind}"
         lines.append(f'{name} [label="{label}", {look}];')
-        for child in node.children():
-            if child is not None:
-                child_name = add(child)
-                lines.append(f"{name} -> {child_name};")
+        for child in view.children:
+            lines.append(f"{name} -> {add(child)};")
         return name
 
-    add(tree)
+    add(root)
     return "digraph tree {" + TREE_STYLE + "\n".join(lines) + "}"
+
+
+def outline_html(view, depth=0):
+    """A ViewNode tree as boxes that open and close. A click on a box with
+    children opens or closes them. The first levels are open."""
+    if view.kind == "nonterminal":           # a folded chain stays in one box
+        label = f'<span class="box {view.kind}">{escape(view.label())}</span>'
+    else:
+        label = f'<span class="box {view.kind}">{escape(view.title)}</span>'
+        if view.detail:
+            label += f' <span class="detail">{escape(view.detail)}</span>'
+    if not view.children:
+        return f'<div class="leaf">{label}</div>'
+    is_open = " open" if depth < OUTLINE_OPEN_DEPTH else ""
+    inside = "".join(outline_html(child, depth + 1) for child in view.children)
+    return f'<details{is_open}><summary>{label}</summary><div class="kids">{inside}</div></details>'
+
+
+def view_lines(view, indent="", last=True, top=True):
+    """A ViewNode tree as text lines, drawn like print_tree in ast_nodes.py."""
+    if top:
+        lines = [view.label()]
+    else:
+        lines = [indent + ("└── " if last else "├── ") + view.label()]
+        indent += "    " if last else "│   "
+    for i, child in enumerate(view.children):
+        lines += view_lines(child, indent, i == len(view.children) - 1, False)
+    return lines
+
+
+# ----- The statements in the dropdown above a tree -----
+# The parts of a node whose children are statements (the rest are expressions)
+STATEMENT_PARTS = {"Body", "Otherwise", "Others"}
+
+
+def rd_statements(tree):
+    """Every statement inside a block, in the order of the program: the body
+    of each function, and each Body, Otherwise and Others part below it."""
+    found = []
+
+    def visit(node):
+        if isinstance(node, Function):
+            statements = node.body
+        elif isinstance(node, Group) and node.title in STATEMENT_PARTS:
+            statements = node.nodes
+        else:
+            statements = []
+        for child in node.children():
+            if child is None:
+                continue
+            if any(child is statement for statement in statements):
+                found.append(child)
+            visit(child)
+
+    visit(tree)
+    return found
+
+
+def first_token(node):
+    """The first token below a node of the LL(1) tree, or None."""
+    if node.token is not None:
+        return node.token
+    for child in node.children:
+        token = first_token(child)
+        if token is not None:
+            return token
+    return None
+
+
+def ll1_statements(root):
+    """Every Statement node of the LL(1) tree that was reached, in order."""
+    found = []
+
+    def visit(node):
+        if node.symbol == "Statement" and first_token(node) is not None:
+            found.append(node)
+        for child in node.children:
+            visit(child)
+
+    visit(root)
+    return found
+
+
+def statement_label(source_lines, line, col):
+    """The text in the dropdown: Line 4: study i ?<= 5 ["""
+    code = source_lines[line - 1][col - 1:].strip()
+    if len(code) > 48:
+        code = code[:47] + "…"
+    return f"Line {line}: {code}"
+
+
+# ----- Pseudo-code of the parse functions -----
+# Each parse function of parser.py follows one rule of the grammar. A plain
+# name is a rule of the EBNF in SPEC.md. A text with "=" is a rule written
+# here: for a helper that SPEC.md has no rule for, or where the function reads
+# the rule a little differently than SPEC.md writes it (then it says how).
+FUNCTION_RULES = {
+    "parse_program": 'program = { top_level }',          # reads items up to the end of the file
+    "parse_top_level": 'top_level = function | declaration',
+    "parse_function": ('function = ( type | "free" ) ( "lecture" | IDENT ) '
+                       '"<" [ param { ":" param } ] ">" block'),   # also the lecture
+    "parse_param": "param",
+    "parse_block": 'block = "[" statements "]"',
+    "parse_statements": 'statements = { statement }',
+    "parse_statement": ('statement = declaration | name_statement | incdec | promote | if_stmt'
+                        ' | quiz | while_loop | do_while | roll | revise | output | answer'
+                        ' | single_word'),
+    "parse_declaration": "declaration",
+    "parse_variable_rest": "variable_rest",
+    "parse_array_rest": 'array_rest = "(" [ NUMBER ] ")" [ ":=" "(" [ expr_list ] ")" ] "$"',
+    "parse_name_statement": 'name_statement = call "$" | target ( assignment | ( "+++" | "---" ) "$" )',
+    "parse_assignment": 'assignment = ( ":=" | "++=" | "--=" | "**=" | "//=" | "%%=" ) expr "$"',
+    "parse_target": "target",
+    "parse_incdec": 'incdec = ( "+++" | "---" ) target "$"',      # the prefix form only
+    "parse_promote": "promote",
+    "parse_condition": 'condition = expr',
+    "parse_if": 'if_stmt = "test" condition block { "retest" condition block } [ "otherwise" block ]',
+    "parse_quiz": 'quiz = "quiz" condition "[" { option } [ "others" "=>" option_block ] "]"',
+    "parse_option": 'option = "option" literal { ":" literal } "=>" option_block',
+    "parse_option_block": 'option_block = block',
+    "parse_literal": "literal",
+    "parse_while": 'while_loop = "study" condition block',
+    "parse_do_while": "do_while",
+    "parse_roll": "roll",
+    "parse_revise": "revise",
+    "parse_output": "output",
+    "parse_answer": "answer",
+    "parse_single_word": 'single_word = ( "report" | "break" | "skip" ) "$"',
+    "parse_expr": "expr", "parse_or": "or_expr", "parse_and": "and_expr",
+    "parse_not": "not_expr", "parse_equality": "equality", "parse_relation": "relation",
+    "parse_additive": "additive", "parse_term": "term", "parse_unary": "unary",
+    "parse_power": "power", "parse_postfix": "postfix", "parse_primary": "primary",
+    "parse_call": 'call = IDENT "<" [ expr_list ] ">"',
+    "parse_expr_list": 'expr_list = expr { ":" expr }',
+}
+EBNF_TOKENS = {"IDENT": "IDENTIFIER", "NUMBER": "NUMBER", "TEXT": "TEXT"}
+SPECIAL_NAMES = {"incdec": "IncDec"}     # a rule name that is not made of words
+MAX_LISTED_TOKENS = 6                     # a bigger set is written as FIRST(Name)
+
+
+@lru_cache(maxsize=1)
+def pseudo_rules():
+    """All the rules as (trees, texts): name -> parsed rule, name -> its text.
+    First the EBNF of SPEC.md, then the rules of FUNCTION_RULES on top."""
+    spec = (PROJECT_FOLDER / "SPEC.md").read_text(encoding="utf-8")
+    block = spec.split("### Grammar (EBNF)")[1].split("```")[1]   # the first code block
+    texts = []
+    for line in block.splitlines():
+        line = line.strip()
+        if line.startswith("|") and texts:
+            texts[-1] += " " + line               # a rule that goes on to the next line
+        elif "=" in line:
+            texts.append(line.rstrip(";").strip())
+    texts += [rule for rule in FUNCTION_RULES.values() if "=" in rule]
+    trees, rule_texts = {}, {}
+    for text in texts:
+        name, body = text.split("=", 1)
+        trees[name.strip()] = parse_ebnf(body)
+        rule_texts[name.strip()] = " ".join(text.split())
+    return trees, rule_texts
+
+
+def parse_ebnf(text):
+    """EBNF text as a tree of tuples:
+        ("lit", "x")    the token "x"        ("tok", t)    IDENT, NUMBER or TEXT
+        ("name", n)     another rule         ("seq", [..]) one after the other
+        ("alt", [..])   a | b                ("rep", x)    { x }     ("opt", x)  [ x ]"""
+    words = re.findall(r'"[^"]*"|\w+|[{}\[\]()|]', text)
+    position = 0
+
+    def alternatives():
+        nonlocal position
+        options = [sequence()]
+        while position < len(words) and words[position] == "|":
+            position += 1
+            options.append(sequence())
+        return options[0] if len(options) == 1 else ("alt", options)
+
+    def sequence():
+        items = []
+        while position < len(words) and words[position] not in ("|", ")", "]", "}"):
+            items.append(item())
+        return items[0] if len(items) == 1 else ("seq", items)
+
+    def item():
+        nonlocal position
+        word = words[position]
+        position += 1
+        if word in ("{", "[", "("):
+            inside = alternatives()
+            position += 1                         # the closing bracket
+            return {"{": ("rep", inside), "[": ("opt", inside), "(": inside}[word]
+        if word.startswith('"'):
+            return ("lit", word[1:-1])
+        if word in EBNF_TOKENS:
+            return ("tok", EBNF_TOKENS[word])
+        return ("name", word)
+
+    return alternatives()
+
+
+def ebnf_first(node, rules):
+    """FIRST of a part of an EBNF rule (ε: the part can be empty)."""
+    kind = node[0]
+    if kind in ("lit", "tok"):
+        return {node[1]}
+    if kind == "name":
+        return ebnf_first(rules[node[1]], rules) if node[1] in rules else set()
+    if kind == "alt":
+        return set().union(*(ebnf_first(option, rules) for option in node[1]))
+    if kind in ("rep", "opt"):
+        return ebnf_first(node[1], rules) | {EPSILON}
+    result = set()                                # seq: like first_of in grammar.py
+    for part in node[1]:
+        first = ebnf_first(part, rules)
+        result |= first - {EPSILON}
+        if EPSILON not in first:
+            return result
+    return result | {EPSILON}
+
+
+def after_first(node, rules):
+    """The tokens that can come right after the first token of a part.
+    ε means: the part can end right after its first token."""
+    kind = node[0]
+    if kind in ("lit", "tok"):
+        return {EPSILON}
+    if kind == "name":
+        return after_first(rules[node[1]], rules) if node[1] in rules else {EPSILON}
+    if kind == "alt":
+        return set().union(*(after_first(option, rules) for option in node[1]))
+    if kind in ("rep", "opt"):
+        result = after_first(node[1], rules)
+        if kind == "rep" and EPSILON in result:   # the same part can come again
+            result |= ebnf_first(node[1], rules)
+        return result
+    parts = node[1]                               # seq
+    if not parts:
+        return {EPSILON}
+    rest = ("seq", parts[1:])
+    result = after_first(parts[0], rules)
+    if EPSILON in result:                         # the first part is over: the rest follows
+        result = (result - {EPSILON}) | ebnf_first(rest, rules)
+    if EPSILON in ebnf_first(parts[0], rules):    # the first part can be left out
+        result |= after_first(rest, rules)
+    return result
+
+
+def literal_options(node, rules):
+    """The tokens, if the part is only a choice between single tokens
+    (like type = "marks" | "decimal" | "text" | "status"), or else None."""
+    kind = node[0]
+    if kind in ("lit", "tok"):
+        return [node[1]]
+    if kind == "name" and node[1] in rules:
+        return literal_options(rules[node[1]], rules)
+    if kind == "alt":
+        tokens = []
+        for option in node[1]:
+            found = literal_options(option, rules)
+            if found is None:
+                return None
+            tokens += found
+        return tokens
+    return None
+
+
+def proc_name(rule):
+    """The procedure for a rule: additive -> Additive, if_stmt -> IfStmt"""
+    return SPECIAL_NAMES.get(rule) or "".join(part.capitalize() for part in rule.split("_"))
+
+
+def leading_name(node):
+    """The rule a part starts with, or None: for  term { ... }  it is term."""
+    if node[0] == "name":
+        return node[1]
+    if node[0] == "seq" and node[1]:
+        return leading_name(node[1][0])
+    return None
+
+
+def tokens_phrase(tokens, node):
+    """= x,  in { x, y },  or for a big set  in FIRST(Name)"""
+    order = classlang_analysis().terminals
+    tokens = sorted(tokens - {EPSILON},
+                    key=lambda t: order.index(t) if t in order else len(order))
+    if len(tokens) == 1:
+        return f"= {tokens[0]}"
+    if len(tokens) <= MAX_LISTED_TOKENS:
+        return "in { " + ", ".join(tokens) + " }"
+    name = leading_name(node) if node is not None else None
+    if name is not None:
+        return f"in FIRST({proc_name(name)})"
+    return "in { " + ", ".join(tokens[:5]) + ", … }"
+
+
+def branch_tests(options, rules):
+    """The test in front of each choice of an alternative. If two choices can
+    start with the same token, the token after it decides (next = <), or else
+    the function has to look further ahead ("a Function starts here")."""
+    firsts = [ebnf_first(option, rules) - {EPSILON} for option in options]
+    tests = []
+    for i, option in enumerate(options):
+        test = "lookahead " + tokens_phrase(firsts[i], option)
+        rivals = [j for j in range(len(options)) if j != i and firsts[i] & firsts[j]]
+        if rivals:
+            second = after_first(option, rules)
+            rival_second = set().union(*(after_first(options[j], rules) for j in rivals))
+            if EPSILON in second or len(second) > MAX_LISTED_TOKENS:
+                pass                              # tried after the others: nothing to add
+            elif not second & rival_second:
+                test += " and next " + tokens_phrase(second, None)
+            else:
+                test += f" and a {proc_name(leading_name(option) or 'part')} starts here"
+        tests.append(test)
+    return tests
+
+
+def group_single_tokens(options, rules):
+    """NUMBER | TEXT | "present" ...: choices next to each other that are each
+    one token become one choice, so they share one test."""
+    groups = []
+    for option in options:
+        single = literal_options(option, rules) is not None
+        if single and groups and groups[-1][0]:
+            groups[-1][1].append(option)
+        else:
+            groups.append((single, [option]))
+    return [parts[0] if len(parts) == 1 else ("alt", parts) for _, parts in groups]
+
+
+def pseudo_lines(node, rules, depth, guarded):
+    """The pseudo-code lines for a part of a rule. guarded: a test in front
+    has already checked the first token, so it is matched as the lookahead."""
+    pad = "    " * depth
+    options = literal_options(node, rules)
+    if options is not None:                       # one token, or a choice of tokens
+        if len(options) == 1:
+            return [f"{pad}match({options[0]})"]
+        if guarded:
+            return [f"{pad}match(lookahead)"]
+        return [f"{pad}match one of {{ {', '.join(options)} }}"]
+    kind = node[0]
+    if kind == "name":
+        return [f"{pad}{proc_name(node[1])}()"]
+    if kind == "seq":
+        lines = []
+        for i, part in enumerate(node[1]):
+            lines += pseudo_lines(part, rules, depth, guarded and i == 0)
+        return lines
+    if kind in ("rep", "opt"):
+        word = "while" if kind == "rep" else "if"
+        test = "lookahead " + tokens_phrase(ebnf_first(node[1], rules), node[1])
+        return [f"{pad}{word} {test}"] + pseudo_lines(node[1], rules, depth + 1, True)
+    options = group_single_tokens(node[1], rules)  # alt: if / else if / else error
+    lines = []
+    for i, (option, test) in enumerate(zip(options, branch_tests(options, rules))):
+        lines.append(f"{pad}{'if' if i == 0 else 'else if'} {test}")
+        lines += pseudo_lines(option, rules, depth + 1, True)
+    return lines + [f"{pad}else", f"{pad}    error()"]
+
+
+def pseudo_html(lines):
+    """The lines with the first word (procedure, while, if, else) in bold and
+    every call of a procedure in the colour of the rule names. Each line is a
+    div that knows its depth (--d), so a long line that wraps stays indented."""
+    html = []
+    for line in lines:
+        depth = (len(line) - len(line.lstrip())) // 4     # 4 spaces for each level
+        text = escape(line.strip())
+        text = re.sub(r"\b([A-Z][A-Za-z]*)\(\)", r'<span class="g-nt">\1</span>()', text)
+        text = re.sub(r"^(procedure|while|else if|if|else)\b", r"<b>\1</b>", text)
+        html.append(f'<div style="--d: {depth}">{text}</div>')
+    return "".join(html)
+
+
+def pseudo_cards(parser):
+    """One card for every parse function that this program used, in the order
+    they were first called. The pseudo-code is made from the function's rule."""
+    trees, texts = pseudo_rules()
+    calls = Counter(event.name for event in parser.trace if event.kind == "enter")
+    order = list(dict.fromkeys(event.name for event in parser.trace if event.kind == "enter"))
+    cards = ""
+    for function in order:
+        rule = FUNCTION_RULES.get(function)
+        if rule is None:
+            continue
+        name = rule.split("=")[0].strip()
+        lines = [f"procedure {proc_name(name)}()"] + pseudo_lines(trees[name], trees, 1, False)
+        cards += (f'<div class="pseudo"><div class="head"><code>{function}</code>'
+                  f'<span>{plural(calls[function], "call")}</span></div>'
+                  f'<div class="rule">{escape(texts[name])}</div>'
+                  f'<div class="code">{pseudo_html(lines)}</div></div>')
+    return f'<div class="pseudos">{cards}</div>'
+
+
+def step_by(amount):
+    """Prev and Next: move the stack table one step, but not past the ends."""
+    steps = st.session_state.result["ll1"].steps
+    st.session_state.ll1_step = min(max(st.session_state.ll1_step + amount, 1), len(steps))
 
 
 def reserved_words():
@@ -788,7 +1786,7 @@ def explorer(programs):
 
 def output_tabs(result):
     """The tabs of the Output panel."""
-    tabs = st.tabs(["Tokens", "Parse Tree", "Errors", "Symbol Table", "Intermediate Code",
+    tabs = st.tabs(["Tokens", "Parser", "Errors", "Symbol Table", "Intermediate Code",
                     "Optimizer", "Target Code", "DFA", "Reference"])
 
     with tabs[0]:
@@ -799,18 +1797,7 @@ def output_tabs(result):
             st.html(token_table(result["tokens"]))
 
     with tabs[1]:
-        if result is None:
-            st.html(empty_box("No parse tree yet", "Press Compile to see it."))
-        else:
-            size = st.segmented_control(
-                "Tree size", ["Fit to screen", "Actual size"], default="Fit to screen",
-                required=True, label_visibility="collapsed")
-            st.html(tree_legend())
-            # The CSS finds the tree by the key of its container
-            with st.container(key="tree-fit" if size == "Fit to screen" else "tree-actual"):
-                st.graphviz_chart(tree_dot(result["tree"]))
-            with st.expander("Show the tree as text"):
-                st.code(tree_text(result["tree"]), language=None)
+        parser_tabs(result)
 
     with tabs[2]:
         if result is None:
@@ -854,6 +1841,253 @@ def output_tabs(result):
         st.html(html_table(["Type", "Used for", "Symbols"], operator_rows(), code_columns=(2,)))
 
 
+def parser_tabs(result):
+    """The Parser tab (Step 3B): the real parser and the textbook LL(1) analysis."""
+    analysis = classlang_analysis()            # the same for every program
+    with st.container(key="parser-tabs"):
+        tabs = st.tabs(["Recursive Descent", "Grammar", "FIRST / FOLLOW", "LL(1) Table",
+                        "LL(1) Stack", "LL(1) Tree"])
+
+    with tabs[0]:
+        if result is None:
+            st.html(empty_box("No parse tree yet", "Press Compile to see the tree, the "
+                                                   "trace, the call graph and the pseudo-code."))
+        else:
+            recursive_descent_tab(result)
+
+    with tabs[1]:
+        grammar_tab(analysis, result)
+
+    with tabs[2]:
+        names_switch("names_sets")
+        hint = '<p class="hint">ε in FIRST means the rule can be empty. EOF is the end of the program.</p>'
+        st.html(hint + (names_legend() if textbook_names() else "")
+                + first_follow_html(analysis, textbook_names()))
+
+    with tabs[3]:
+        table_tab(analysis, result)
+
+    with tabs[4]:
+        if result is None:
+            st.html(empty_box("No steps yet", "Press Compile to run the LL(1) parser."))
+        else:
+            ll1_stack_tab(result)
+
+    with tabs[5]:
+        if result is None:
+            st.html(empty_box("No LL(1) tree yet", "Press Compile to see it."))
+        else:
+            ll1_tree_tab(analysis, result)
+
+
+def tree_viewer(prefix, choices, make_view, legend, extra=None):
+    """A parse tree with its controls: which part, which view, which size.
+    prefix ("rd" or "ll1") keeps the keys of the two trees apart.
+    choices: (text, node) pairs, "Whole program" first.
+    make_view turns the chosen node into a ViewNode tree.
+    extra, if given, adds a control to the row (the Compact switch)."""
+    part = st.selectbox("Part of the program", range(len(choices)), key=f"{prefix}_part",
+                        format_func=lambda i: choices[i][0])
+    with st.container(key=f"{prefix}-controls", horizontal=True, vertical_alignment="center"):
+        view = st.segmented_control("View", ["Picture", "Outline", "Text"], default="Picture",
+                                    required=True, key=f"{prefix}_view",
+                                    label_visibility="collapsed")
+        size = "Fit to screen"
+        if view == "Picture":
+            size = st.segmented_control("Size", ["Fit to screen", "Actual size"],
+                                        default="Fit to screen", required=True,
+                                        key=f"{prefix}_size", label_visibility="collapsed")
+        if extra is not None:
+            extra()
+    tree = make_view(choices[part][1])
+    if view == "Picture":
+        st.html(legend)
+        # The CSS finds the tree by the key of its container
+        css = "tree" if prefix == "rd" else "ll1-tree"
+        with st.container(key=f"{css}-fit" if size == "Fit to screen" else f"{css}-actual"):
+            st.graphviz_chart(view_dot(tree))
+    elif view == "Outline":
+        st.html(legend + f'<div class="outline" tabindex="0">{outline_html(tree)}</div>')
+    else:
+        st.code("\n".join(view_lines(tree)), language=None)
+
+
+def recursive_descent_tab(result):
+    """The parse tree of parser.py, its trace, its call graph and the pseudo-code."""
+    parser = result["parser"]
+    lines = result["source"].split("\n")
+    st.html("<h3>Parse tree</h3>")
+    statements = [(statement_label(lines, node.line, node.col), node)
+                  for node in rd_statements(result["tree"])]
+    tree_viewer("rd", [("Whole program", result["tree"])] + statements, rd_view, tree_legend())
+
+    st.html("<h3>Trace</h3>" + trace_summary(parser))
+    open_all = st.toggle("Open every level", key="trace_open_all")
+    st.html(trace_html(parser.trace, open_all))
+
+    st.html("<h3>Call graph</h3>"
+            '<p class="hint">An arrow goes from a parse function to a function it called; '
+            "the number is how many times. A thick outline and a loop mark a function "
+            "that calls itself"
+            + (": " + ", ".join(f"<code>{name}</code>" for name in sorted(parser.self_calls))
+               if parser.self_calls else " (none in this program)") + ".</p>")
+    with st.container(key="callgraph"):
+        st.graphviz_chart(call_graph_dot(parser))
+
+    st.html("<h3>Pseudo-code</h3>"
+            '<p class="hint">One card for each parse function this program used, in the order '
+            "they were first called. Each card is made from the grammar rule above its code: "
+            "<b>lookahead</b> is the current token, <b>next</b> the token after it.</p>"
+            + pseudo_cards(parser))
+
+
+def grammar_tab(analysis, result):
+    """The grammar before and after every step, with search and filters."""
+    on = textbook_names()
+    used = used_productions(result)
+    nonterminals = all_nonterminals(analysis)
+    only_used = False
+    with st.container(key="grammar-controls", horizontal=True, vertical_alignment="center"):
+        names_switch("names_grammar")
+        if result is not None:
+            choice = st.segmented_control("Rules", ["All rules", "Rules used by this program"],
+                                          default="All rules", required=True,
+                                          key="grammar_filter", label_visibility="collapsed")
+            only_used = choice == "Rules used by this program"
+        query = st.text_input("Search the productions", key="grammar_search", live=True,
+                              placeholder="Search, e.g. Expr or ++", icon=":material/search:",
+                              label_visibility="collapsed").strip().lower()
+
+    legend = ('<span><span class="g-nt">Expr</span> non-terminal</span>'
+              '<span><span class="g-t">marks</span> terminal (a token)</span>'
+              '<span><span class="g-eps">ε</span> empty</span>')
+    if result is not None:
+        legend += (f'<span><span class="used-key">used</span> used by '
+                   f'{escape(st.session_state.program)} ({plural(len(used), "production")})</span>')
+    st.html(f'<div class="legend">{legend}</div>' + (names_legend() if on else ""))
+
+    rules = list(analysis.original.items())
+    shown = [rule for rule in rules if matches(query, rule_text(*rule, False), on)]
+    with st.expander(f"1. Original grammar · {count_text(len(shown), len(rules), 'rule')}",
+                     expanded=True):
+        st.html('<p class="hint">The EBNF of SPEC.md, written the textbook way: lists and '
+                "expression levels are left-recursive, options are two alternatives.</p>"
+                + rules_box(rule_html(name, alts, nonterminals, on) for name, alts in shown))
+
+    sections = [("2. Left recursion removal", analysis.recursion_notes, ""),
+                ("3. Left factoring", analysis.factoring_notes,
+                 "A Substitution makes a common start visible that is hidden behind a "
+                 "non-terminal; the Left factoring right after it takes the start out."),
+                ("4. Unreachable rules", analysis.unreachable_notes, "")]
+    for title, notes, hint in sections:
+        cards, count = note_cards(notes, nonterminals, on, query)
+        with st.expander(f"{title} · {count_text(count, len(notes), 'change')}", expanded=True):
+            st.html((f'<p class="hint">{hint}</p>' if hint else "") + cards)
+
+    productions = list(enumerate(analysis.productions, start=1))
+    if only_used:
+        productions = [(n, p) for n, p in productions if n in used]
+    shown = [(n, name, symbols) for n, (name, symbols) in productions
+             if matches(query, rule_text(name, [symbols], False), on)]
+    left_out = ("Nothing was left out: every construct of SPEC.md is in the grammar."
+                if not analysis.left_out else
+                "Left out: " + "; ".join(f"{name} ({why})" for name, why in analysis.left_out))
+    total = len(analysis.productions)
+    with st.expander(f"5. Final LL(1) grammar · {count_text(len(shown), total, 'production')}",
+                     expanded=True):
+        st.html(f'<p class="hint">{left_out} The numbers are used in the LL(1) table.</p>'
+                + rules_box(rule_html(name, [symbols], nonterminals, on, number=n, used=n in used)
+                            for n, name, symbols in shown))
+
+
+def table_tab(analysis, result):
+    """The LL(1) table M, with the cells of this program highlighted."""
+    st.html(conflict_banner(analysis))
+    used = result["ll1"].used_cells if result is not None else set()
+    used_only = False
+    with st.container(key="table-controls", horizontal=True, vertical_alignment="center"):
+        if result is not None:
+            view = st.segmented_control("Rows", ["Used rows only", "Full table"],
+                                        default="Used rows only", required=True,
+                                        key="table_view", label_visibility="collapsed")
+            used_only = view == "Used rows only"
+        names_switch("names_table")
+    on = textbook_names()
+    if result is None:
+        st.html('<p class="hint">Press Compile to highlight the cells your program uses.</p>')
+    else:
+        st.html(f'<p class="hint"><b class="used-key">12</b> = a cell used by '
+                f'{escape(st.session_state.program)} ({plural(len(used), "cell")}). '
+                "Hover a number to see its production.</p>")
+    st.html((names_legend() if on else "") + ll1_table_html(analysis, used, used_only, on))
+
+
+def ll1_tree_tab(analysis, result):
+    """The LL(1) parse tree, whole or one statement, compact or in full."""
+    ll1 = result["ll1"]
+    if not ll1.accepted:
+        st.html('<p class="hint">The program was rejected, so the tree stops at the '
+                "error. Dashed boxes are symbols that were never reached.</p>")
+    lines = result["source"].split("\n")
+    statements = []
+    for node in ll1_statements(ll1.tree):
+        token = first_token(node)
+        statements.append((statement_label(lines, token.line, token.col), node))
+    legend = ('<div class="legend"><span><i class="nonterminal"></i>Non-terminals</span>'
+              '<span><i class="terminal"></i>Terminals (tokens)</span>'
+              '<span>ε  empty production</span></div>')
+
+    def compact_switch():
+        st.toggle("Compact", value=True, key="ll1_compact",
+                  help="Hide ε and the rules that matched nothing, and fold a chain of "
+                       "rules with one child each into one box.")
+
+    tree_viewer("ll1", [("Whole program", ll1.tree)] + statements,
+                lambda node: ll1_view(node, analysis, st.session_state.get("ll1_compact", True)),
+                legend, extra=compact_switch)
+
+
+def ll1_stack_tab(result):
+    """The LL(1) stack simulation, one step at a time."""
+    ll1 = result["ll1"]
+    steps = ll1.steps
+    if ll1.accepted:
+        st.html(f'<div class="banner good"><b>✓ Accepted</b>The program fits the LL(1) '
+                f"grammar: {plural(len(steps), 'step')}.</div>")
+    else:
+        st.html(issue_box(result["ll1_errors"], ll1.error))
+    with st.container(key="stepper", horizontal=True, vertical_alignment="center"):
+        st.button("Prev", icon=":material/chevron_left:", on_click=step_by, args=(-1,))
+        st.slider("Step", 1, len(steps), key="ll1_step", label_visibility="collapsed")
+        st.button("Next", icon=":material/chevron_right:", on_click=step_by, args=(1,))
+    current = st.session_state.ll1_step
+    st.html(f'<div class="count">Step {current} of {len(steps)}</div>'
+            + step_card(steps[current - 1]))
+    low = max(current - STEP_WINDOW, 1)
+    high = min(current + STEP_WINDOW, len(steps))
+    st.html(f'<div class="count">Steps {low} to {high}</div>'
+            + step_rows(steps[low - 1:high], current))
+    with st.expander(f"Show all {len(steps)} steps"):
+        st.html('<div class="scrollbox" tabindex="0">' + step_rows(steps, current) + "</div>")
+
+
+def toggle_focus():
+    """Focus: the Output panel gets the whole width. Click again to go back."""
+    st.session_state.focus = not st.session_state.get("focus", False)
+
+
+def output_bar():
+    """The title bar of the Output panel, with the Focus button on the right."""
+    focused = st.session_state.get("focus", False)
+    with st.container(key="output-bar", horizontal=True, vertical_alignment="center"):
+        st.html("<h2>Output</h2>", width="content")
+        st.button("Exit focus" if focused else "Focus", key="focus-button", type="tertiary",
+                  icon=":material/close_fullscreen:" if focused else ":material/open_in_full:",
+                  help="Show the Explorer and the Editor again" if focused else
+                       "Hide the Explorer and the Editor, so the Output gets the whole width",
+                  on_click=toggle_focus)
+
+
 # ---------------------------------------------------------------------------
 # 5. The page
 # ---------------------------------------------------------------------------
@@ -866,8 +2100,9 @@ if "theme" not in st.session_state:        # the very first run
     open_program(next(iter(programs)))
 result = st.session_state.result           # None until Compile is pressed
 
+focus_css = FOCUS_CSS if st.session_state.get("focus", False) else ""
 st.html(f"<style>:root {{ {THEMES[st.session_state.theme]} "
-        f"--editor-height: {EDITOR_HEIGHT}px; }} {CSS}</style>")
+        f"--editor-height: {EDITOR_HEIGHT}px; }} {CSS} {focus_css}</style>")
 
 toolbar(programs)
 
@@ -892,7 +2127,7 @@ with st.container(key="workspace"):
 
     with right:
         with st.container(key="panel-output"):
-            st.html(title_bar("Output"))
+            output_bar()
             output_tabs(result)
 
 st.html(status_bar(result))
