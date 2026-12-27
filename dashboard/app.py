@@ -33,7 +33,7 @@ from compiler.ast_nodes import (
     Program, UnaryOp,
 )
 from compiler.errors import ErrorHandler
-from compiler.grammar import ARROW, EPSILON, classlang_analysis
+from compiler.grammar import ARROW, EPSILON, classlang_analysis, tidy_order
 from compiler.lexer import (ACCEPTING, DEAD, END_CLASS, STATE_NAMES, TRANSITIONS, Lexer,
                             char_name)
 from compiler.dfa import TOKEN_GROUPS, build_trie, edge_counts, trie_pairs   # Step 2B
@@ -463,7 +463,8 @@ CSS = """
 .rules div:has(> .no) { padding-left: 3rem; text-indent: -2.75rem; }   /* numbered */
 .rules .no { display: inline-block; width: 2.25rem; margin-right: 0.5rem; text-align: right;
              color: var(--muted); text-indent: 0; }
-.notes { display: grid; gap: 0.5rem; }
+.notes { display: grid; gap: 0.5rem;
+         container-type: inline-size; }        /* lets .change stack in a narrow panel */
 .note { border: 1px solid var(--border); border-radius: var(--radius); padding: 0.5rem 0.75rem;
         font-size: var(--small); }
 .note .head { display: flex; align-items: center; gap: 0.5rem; }
@@ -471,10 +472,16 @@ CSS = """
 .note .head b { font-family: var(--mono); font-weight: 600; }
 .note .chip { margin-left: auto; color: var(--muted); }
 .note .why { margin: 0.25rem 0 0.375rem; }
-/* Before and After side by side; on a narrow screen After goes below */
-.note .change { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+/* Old → New side by side; in a narrow panel New goes below */
+.note .change { display: grid; grid-template-columns: 1fr auto 1fr; gap: 0.5rem; }
+.note .change .to { align-self: center; color: var(--muted); }
+@container (max-width: 34rem) {
+  .note .change { grid-template-columns: 1fr; }
+  .note .change .to { justify-self: start; margin-left: 1rem; transform: rotate(90deg); }
+}
 .note .change > div > span { display: block; color: var(--muted); margin-bottom: 0.125rem; }
-.note .change .rules { padding: 0.375rem 0.5rem; height: calc(100% - 1.5rem); }
+.note .change > div { display: flex; flex-direction: column; }      /* Old and New boxes */
+.note .change .rules { padding: 0.375rem 0.5rem; flex: 1; }          /* as tall as each other */
 .note .change i { color: var(--muted); }
 
 /* The symbols of a rule: rule names, tokens and ε each look different */
@@ -486,6 +493,42 @@ CSS = """
 .used-key { padding: 0 0.375rem; border-radius: 3px; background: var(--accent-soft);
             color: var(--accent); font-weight: 700; }
 .legend.names b { color: var(--keyword); font-family: var(--mono); }
+
+/* The Grammar sub-tab as a lesson: the card at the top */
+.glance { display: grid; gap: 0.625rem; padding: 0.625rem 0.75rem; background: var(--panel);
+          border: 1px solid var(--border); border-radius: var(--radius); }
+.glance h3 { margin: 0; }
+.glance-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.5rem;
+               margin-bottom: 0.25rem; font-size: var(--small); }
+.glance-head b { font-weight: 600; }
+.glance .chips { gap: 0.25rem; }
+.glance .chip { font-family: var(--mono); padding: 0 0.5rem; cursor: help; }
+/* One step: its sentence, the "Why?" note and the label above the table */
+.lesson { font-size: 0.875rem; line-height: 1.5; max-width: 90ch; margin: 0 0 0.5rem; }
+.lesson code, .whynote code { font-family: var(--mono); }
+.whynote { margin-bottom: 0.625rem; padding: 0.25rem 0.75rem; font-size: var(--small);
+           border: 1px solid var(--border); border-left: 3px solid var(--accent);
+           border-radius: var(--radius); }
+.whynote summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.whynote p { margin: 0.375rem 0; }
+.changes { margin-bottom: 0.75rem; }
+.changes > summary { cursor: pointer; font-size: var(--small); font-weight: 600; padding: 0.125rem 0;
+                     margin-bottom: 0.375rem; }
+.tablehead { margin: 0 0 0.25rem; }
+/* A rule with one alternative per line: name | → x, then | y under the → */
+.rules .rule { display: grid; grid-template-columns: max-content 1fr; column-gap: 0.375rem;
+               padding: 0; text-indent: 0; }
+.rules .rule > span:nth-child(even) { padding-left: 1rem; text-indent: -1rem; }   /* wraps under */
+/* A grammar as a table, Rule | Productions, with the headings kept in view */
+.grammar th[scope="row"] { position: static; background: none; color: var(--text); width: 1%;
+                           white-space: nowrap; vertical-align: top; font-family: var(--mono); }
+.grammar td { font-family: var(--mono); line-height: 1.6; }
+.grammar td div { padding: 0 0.25rem 0 1rem; text-indent: -1rem; border-radius: 3px; }
+.grammar.numbered td div { padding-left: 3.75rem; text-indent: -3.75rem; }
+.grammar td .no { display: inline-block; width: 2.25rem; margin-right: 0.5rem; text-align: right;
+                  color: var(--muted); text-indent: 0; }
+.grammar tr.used th { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+.grammar td div.used { background: var(--accent-soft); }
 
 /* The rows of controls above a tree, the grammar and the table */
 div[class*="st-key-"]:is([class*="-controls"], [class*="-setup"]) { flex-wrap: wrap; gap: 0.5rem 1rem; }
@@ -1248,26 +1291,48 @@ def count_text(shown, total, word):
     return plural(total, word) if shown == total else f"{shown} of {plural(total, word)}"
 
 
-def note_cards(notes, nonterminals, on, query):
-    """One card per change: the rule, the step, its note, and Before | After
-    side by side. Returns (HTML, how many cards are shown)."""
-    cards = []
+def alternative_html(alternative, nonterminals, on):
+    """The symbols of one production in their colours, or ε when it is empty."""
+    return (" ".join(symbol_html(s, nonterminals, on) for s in alternative)
+            or symbol_html(EPSILON, nonterminals, on))
+
+
+def stacked_rule_html(line, nonterminals, on):
+    """A rule line of a note, "A → x | y", with every alternative on its own
+    line: the name, then → x, and under it | y. A grid keeps the | under the →."""
+    name, alternatives = split_rule(line)
+    cells = []
+    for i, alternative in enumerate(alternatives):
+        left = symbol_html(name, nonterminals, on) if i == 0 else ""    # the name only once
+        mark = ARROW if i == 0 else "|"
+        cells.append(f'<span>{left}</span><span><span class="g-or">{mark}</span> '
+                     f"{alternative_html(alternative, nonterminals, on)}</span>")
+    return f'<div class="rule">{"".join(cells)}</div>'
+
+
+def changes_list(notes, nonterminals, on, query):
+    """The "Changed in this step" list: for every change, the rule, why, and
+    its old rules → its new rules. Returns (HTML, how many changes are shown)."""
+    items = []
     for number, note in enumerate(notes, start=1):
         words = " ".join([note.nonterminal, note.step, note.reason] + note.before + note.after)
         if not matches(query, words, on):
             continue
-        before = "".join(rule_html(*split_rule(line), nonterminals, on) for line in note.before)
-        after = "".join(rule_html(*split_rule(line), nonterminals, on) for line in note.after)
-        cards.append(
+        old = "".join(stacked_rule_html(line, nonterminals, on) for line in note.before)
+        new = "".join(stacked_rule_html(line, nonterminals, on) for line in note.after)
+        items.append(
             f'<div class="note"><div class="head"><span class="no">{number}</span>'
-            f'<b>{escape(rename(note.nonterminal, on))}</b><span class="chip">{note.step}</span></div>'
+            f'<b>{escape(rename(note.nonterminal, on))}</b></div>'
             f'<div class="why">{code_marks(rename_text(note.reason, on))}</div>'
-            f'<div class="change"><div><span>Before</span><div class="rules">{before}</div></div>'
-            f'<div><span>After</span><div class="rules">{after or "<i>removed</i>"}</div></div>'
+            f'<div class="change"><div><span>Old</span><div class="rules">{old}</div></div>'
+            '<span class="to" aria-label="becomes">→</span>'
+            f'<div><span>New</span><div class="rules">{new or "<i>removed</i>"}</div></div>'
             "</div></div>")
-    if not cards:
+    if not items:
         return empty_box("No match", "No change here has that text."), 0
-    return f'<div class="notes">{"".join(cards)}</div>', len(cards)
+    return (f'<details class="changes" open><summary>Changed in this step · '
+            f'{count_text(len(items), len(notes), "change")}</summary>'
+            f'<div class="notes">{"".join(items)}</div></details>'), len(items)
 
 
 def used_productions(result):
@@ -2126,18 +2191,176 @@ def recursive_descent_tab(result):
             + pseudo_cards(parser))
 
 
+# ----- The Grammar sub-tab, written like a lesson -----
+
+# What every step does and why, in one plain sentence each. `code` is shown as code.
+STEP_TEXT = {
+    "original": "The grammar of SPEC.md written as rules, the textbook way: a list repeats "
+                "on the left, and an optional part is two alternatives. Every step below "
+                "starts from here.",
+    "recursion": "Left recursion: a rule like `Statements → Statements Statement` makes a "
+                 "top-down parser loop forever, so we rewrite it to repeat on the right.",
+    "substitution": "Substitution: `Assignment`, `IncDec` and `Call` can all start with a "
+                    "name, but that is hidden inside each rule. We put the rule's own "
+                    "productions in its place, so the shared start can be seen and taken "
+                    "out by left factoring.",
+    "factoring": "Left factoring: when two productions start the same way, one token is not "
+                 "enough to choose between them, so we take the common start out once and "
+                 "move the different endings into a new rule.",
+    "unreachable": "Unreachable rules: after substitution, no rule uses some rules any more "
+                   "(`Assignment`, for example), so we delete them.",
+    "final": "The grammar the LL(1) parser uses: one look at the next token always tells it "
+             "which production to take. The numbers are the ones in the LL(1) table.",
+}
+
+# The token types of each row of the "ClassLang at a glance" card
+OPERATOR_TYPES = [token_file.TokenType.ARITH, token_file.TokenType.INCDEC,
+                  token_file.TokenType.ASSIGN, token_file.TokenType.COMPARE,
+                  token_file.TokenType.JOIN]
+DELIMITER_TYPES = [token_file.TokenType.END, token_file.TokenType.BRACKET,
+                   token_file.TokenType.SEPARATOR, token_file.TokenType.ARROW]
+
+
+def symbols_of(types):
+    """The symbols of tokens.py that have one of these token types, as
+    (symbol, its token type), in the order of the types."""
+    return [(symbol, kind.value) for kind in types
+            for symbol, symbol_type in token_file.SYMBOL_TYPES.items() if symbol_type == kind]
+
+
+def glance_card():
+    """The card "ClassLang at a glance": the reserved words, the operators and
+    the delimiters as small chips. Everything comes from compiler/tokens.py, so
+    the card always matches the tokenizer. Hover a chip to see what it is."""
+    words = [(word, f"C++: {cpp}", "t-type" if word in token_file.TYPES else "t-keyword")
+             for word, cpp in token_file.RESERVED_WORDS.items()]
+    operators = [(symbol, kind, "t-operator") for symbol, kind in symbols_of(OPERATOR_TYPES)]
+    delimiters = [(symbol, kind, "") for symbol, kind in symbols_of(DELIMITER_TYPES)]
+    delimiters += [(token_file.TEXT_QUOTE, "starts and ends a text", ""),
+                   (token_file.COMMENT_MARK, "starts a note (a comment)", "")]
+    rows = [("Reserved words", "Words you cannot use as names", words),
+            ("Operators", "Symbols that do maths, compare, join text or store a value", operators),
+            ("Delimiters and punctuation",
+             "Marks that end a line, hold a block, inputs or a list, and separate the parts",
+             delimiters)]
+    html = ""
+    for title, label, items in rows:
+        chips = "".join(f'<code class="chip {look}" title="{escape(tip)}">{escape(symbol)}</code>'
+                        for symbol, tip, look in items)
+        html += (f'<div class="glance-row"><div class="glance-head"><b>{title}</b>'
+                 f'<span class="count">{len(items)}</span><span class="hint">{label}</span></div>'
+                 f'<div class="chips">{chips}</div></div>')
+    return f'<section class="glance"><h3>ClassLang at a glance</h3>{html}</section>'
+
+
+def replay(analysis, grammar, notes):
+    """The grammar after some changes. Each note lists its rules before and
+    after the change: put the after rules in, take out the rules it removed,
+    then put every new rule right after the rule it was made from."""
+    grammar = dict(grammar)
+    for note in notes:
+        after = dict(split_rule(line) for line in note.after)
+        for line in note.before:
+            name = split_rule(line)[0]
+            if name not in after:
+                grammar.pop(name, None)         # an unreachable rule: removed
+        grammar.update(after)                   # changed rules and new rules
+    return tidy_order(grammar, list(analysis.original))
+
+
+def grammar_table(grammar, nonterminals, on, query, numbered=False, used=frozenset(),
+                  only_used=False):
+    """A whole grammar as a table, Rule | Productions, one row per rule. Each
+    alternative is on its own line: the first starts with →, the others with |.
+    numbered: the final grammar, with the production numbers of the LL(1) table,
+    the "used" highlight, and the search and filter working per production.
+    Returns (HTML, how many rules are shown)."""
+    rows = []
+    number = 0                                  # counts every production, shown or not
+    for name, alternatives in grammar.items():
+        lines = []                              # (number, production) of this row
+        for alternative in alternatives:
+            number += 1
+            if numbered and only_used and number not in used:
+                continue
+            if numbered and not matches(query, rule_text(name, [alternative], False), on):
+                continue
+            lines.append((number, alternative))
+        if not numbered and not matches(query, rule_text(name, alternatives, False), on):
+            lines = []                          # a step table: the whole rule must match
+        if not lines:
+            continue
+        cells = ""
+        for i, (n, alternative) in enumerate(lines):
+            label = f'<span class="no">{n}</span>' if numbered else ""
+            look = ' class="used" title="used by this program"' if numbered and n in used else ""
+            mark = ARROW if i == 0 else "|"
+            cells += (f'<div{look}>{label}<span class="g-or">{mark}</span> '
+                      f"{alternative_html(alternative, nonterminals, on)}</div>")
+        row_used = numbered and any(n in used for n, _ in lines)
+        row_look = ' class="used"' if row_used else ""     # the row of a used rule
+        rows.append(f'<tr{row_look}><th scope="row">{symbol_html(name, nonterminals, on)}</th>'
+                    f"<td>{cells}</td></tr>")
+    if not rows:
+        return empty_box("No match", "No rule here has that text."), 0
+    kind = "grid grammar numbered" if numbered else "grid grammar"
+    return (f'<div class="scrollbox" tabindex="0"><table class="{kind}"><thead><tr>'
+            '<th scope="col">Rule</th><th scope="col">Productions</th></tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table></div>'), len(rows)
+
+
+def return_type_why():
+    """A small "Why?" note, closed at first: why Return type is written inside
+    Function. Its last line keeps the exact conflict for the teacher."""
+    conflict = lr.return_type_conflict()
+    if conflict is None:                        # only if the old grammar is gone
+        return ""
+    return ('<details class="whynote"><summary>Why? Return type is written inside Function'
+            "</summary><p>Return type was written as its own rule. That made the bottom-up "
+            "parsers unable to decide between a declaration and a function until 2 tokens "
+            "later, so we wrote it directly inside Function. The language did not change, "
+            "only how the grammar is written.</p>"
+            '<p class="hint">For the teacher: with <code>ReturnType → Type | free</code>, '
+            f"CLR(1) had a {escape(conflict.kind)} conflict in state {conflict.state} on "
+            f"<code>{escape(conflict.symbol)}</code>: {escape(' / '.join(conflict.actions))} "
+            f"({escape('; '.join(conflict.reductions))}).</p></details>")
+
+
+def step_section(title, text, grammar, notes, nonterminals, on, query, extra="",
+                 table_label="The whole grammar after this step"):
+    """One numbered step that opens and closes: the sentence that says what it
+    does and why, the rules it changed (old → new), then the whole grammar.
+    notes is None for step 1, which changes nothing. grammar is None for a step
+    whose grammar is the final one (step 5): then no table is shown."""
+    header, table = title, ""
+    if grammar is not None:
+        table, shown = grammar_table(grammar, nonterminals, on, query)
+        header += f" · {count_text(shown, len(grammar), 'rule')}"
+        table = f'<p class="count tablehead">{table_label}</p>' + table
+    changes = ""
+    if notes is not None:
+        changes, count = changes_list(notes, nonterminals, on, query)
+        header += f" · {count_text(count, len(notes), 'change')}"
+    with st.expander(header, expanded=True):
+        st.html(f'<p class="lesson">{code_marks(text)}</p>' + extra + changes + table)
+
+
 def grammar_tab(analysis, result):
-    """The grammar before and after every step, with search and filters."""
+    """The grammar as a lesson: the words and symbols of ClassLang, then every
+    step in order, each with what it does, what it changed and the whole grammar."""
     on = textbook_names()
     used = used_productions(result)
     nonterminals = all_nonterminals(analysis)
+    st.html(glance_card())
+
     only_used = False
     with st.container(key="grammar-controls", horizontal=True, vertical_alignment="center"):
         names_switch("names_grammar")
         if result is not None:
             choice = st.segmented_control("Rules", ["All rules", "Rules used by this program"],
                                           default="All rules", required=True,
-                                          key="grammar_filter", label_visibility="collapsed")
+                                          key="grammar_filter", label_visibility="collapsed",
+                                          help="Works on the final LL(1) grammar (step 6).")
             only_used = choice == "Rules used by this program"
         query = st.text_input("Search the productions", key="grammar_search", live=True,
                               placeholder="Search, e.g. Expr or ++", icon=":material/search:",
@@ -2151,39 +2374,45 @@ def grammar_tab(analysis, result):
                    f'{escape(st.session_state.program)} ({plural(len(used), "production")})</span>')
     st.html(f'<div class="legend">{legend}</div>' + (names_legend() if on else ""))
 
-    rules = list(analysis.original.items())
-    shown = [rule for rule in rules if matches(query, rule_text(*rule, False), on)]
-    with st.expander(f"1. Original grammar · {count_text(len(shown), len(rules), 'rule')}",
-                     expanded=True):
-        st.html('<p class="hint">The EBNF of SPEC.md, written the textbook way: lists and '
-                "expression levels are left-recursive, options are two alternatives.</p>"
-                + return_type_banner()
-                + rules_box(rule_html(name, alts, nonterminals, on) for name, alts in shown))
+    # Steps 3 and 4 take turns in grammar.py: after each substitution, left
+    # factoring runs again. So each step lists only its own changes, and the
+    # table of step 3 is the grammar right after the last substitution.
+    factoring = analysis.factoring_notes
+    substitutions = [note for note in factoring if note.step == "Substitution"]
+    left_factoring = [note for note in factoring if note.step == "Left factoring"]
+    last = max(i for i, note in enumerate(factoring) if note.step == "Substitution")
+    after_substitution = replay(analysis, analysis.without_recursion, factoring[:last + 1])
+    after_factoring = replay(analysis, analysis.without_recursion, factoring)
 
-    sections = [("2. Left recursion removal", analysis.recursion_notes, ""),
-                ("3. Left factoring", analysis.factoring_notes,
-                 "A Substitution makes a common start visible that is hidden behind a "
-                 "non-terminal; the Left factoring right after it takes the start out."),
-                ("4. Unreachable rules", analysis.unreachable_notes, "")]
-    for title, notes, hint in sections:
-        cards, count = note_cards(notes, nonterminals, on, query)
-        with st.expander(f"{title} · {count_text(count, len(notes), 'change')}", expanded=True):
-            st.html((f'<p class="hint">{hint}</p>' if hint else "") + cards)
+    step_section("1. Original grammar", STEP_TEXT["original"], analysis.original, None,
+                 nonterminals, on, query, extra=return_type_why(),
+                 table_label="The whole grammar")
+    step_section("2. Left recursion removed", STEP_TEXT["recursion"],
+                 analysis.without_recursion, analysis.recursion_notes, nonterminals, on, query)
+    step_section("3. Substitution", STEP_TEXT["substitution"], after_substitution,
+                 substitutions, nonterminals, on, query,
+                 table_label="The whole grammar right after the last substitution. Left "
+                             "factoring runs between the substitutions, so some of its "
+                             "changes are already in.")
+    step_section("4. Left factoring", STEP_TEXT["factoring"], after_factoring, left_factoring,
+                 nonterminals, on, query)
+    step_section("5. Unreachable rules removed", STEP_TEXT["unreachable"], None,
+                 analysis.unreachable_notes, nonterminals, on, query)
 
-    productions = list(enumerate(analysis.productions, start=1))
-    if only_used:
-        productions = [(n, p) for n, p in productions if n in used]
-    shown = [(n, name, symbols) for n, (name, symbols) in productions
-             if matches(query, rule_text(name, [symbols], False), on)]
+    # The final LL(1) grammar: numbered, with the "used" highlight and filter
     left_out = ("Nothing was left out: every construct of SPEC.md is in the grammar."
                 if not analysis.left_out else
                 "Left out: " + "; ".join(f"{name} ({why})" for name, why in analysis.left_out))
+    table, _ = grammar_table(analysis.final, nonterminals, on, query, numbered=True,
+                             used=used, only_used=only_used)
+    shown = sum(1 for n, (name, symbols) in enumerate(analysis.productions, start=1)
+                if (not only_used or n in used)
+                and matches(query, rule_text(name, [symbols], False), on))
     total = len(analysis.productions)
-    with st.expander(f"5. Final LL(1) grammar · {count_text(len(shown), total, 'production')}",
-                     expanded=True):
-        st.html(f'<p class="hint">{left_out} The numbers are used in the LL(1) table.</p>'
-                + rules_box(rule_html(name, [symbols], nonterminals, on, number=n, used=n in used)
-                            for n, name, symbols in shown))
+    header = (f"6. Final LL(1) grammar · {plural(len(analysis.final), 'rule')} · "
+              f"{count_text(shown, total, 'production')}")
+    with st.expander(header, expanded=True):
+        st.html(f'<p class="lesson">{code_marks(STEP_TEXT["final"])} {left_out}</p>' + table)
 
 
 def table_tab(analysis, result):
