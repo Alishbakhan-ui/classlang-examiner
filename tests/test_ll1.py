@@ -66,8 +66,8 @@ def tree_text(tree):
 
 class AcceptTests(unittest.TestCase):
 
-    def test_all_nine_samples_are_accepted(self):
-        self.assertEqual(len(samples()), 9)
+    def test_all_samples_are_accepted(self):
+        self.assertEqual(len(samples()), 10)   # 10 since Step 4 added 10_factorial.txt
         for name, source in samples():
             with self.subTest(name):
                 result, _ = ll1(source)

@@ -1,0 +1,13 @@
+@ 10. Factorial: a function that calls itself (recursion)
+marks factorial<marks n> [
+    test n ?<= 1 [
+        answer 1$
+    ]
+    answer n ** factorial<n -- 1>$
+]
+
+marks lecture<> [
+    marks number := ask `Number?`$
+    announce number & `! = ` & factorial<number>$
+    answer 0$
+]

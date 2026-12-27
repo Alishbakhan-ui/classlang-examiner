@@ -12,11 +12,15 @@ Usage:
     python main.py --compare                    states and conflicts of every LR method
     python main.py samples/07_sum.txt --dfa     the DFA path of every token (Step 2B)
     python main.py samples/07_sum.txt --dfa 4   only the tokens of line 4
+    python main.py samples/04_result_card.txt --semantic
+                                                also the type trace and the SDT rules (Step 4)
 
 Step 3: runs Phase 1 (the tokenizer) and Phase 2 (the syntax analyzer).
 Step 3B adds the textbook LL(1) analysis next to the real parser.
 Step 3C adds the textbook bottom-up parsers: LR(0), SLR(1), CLR(1), LALR(1)
 and operator precedence.
+Step 4 adds Phase 3, the semantic analyzer: the symbol tables, the checks,
+the semantic errors and warnings.
 """
 
 import os    # to list the files in samples/
@@ -31,13 +35,15 @@ from compiler.ll1 import LL1Parser, input_text, stack_text, tree_lines
 from compiler import lr
 from compiler import op_precedence as op
 from compiler.dfa import path_text, trace_source
+from compiler.semantic import CATEGORIES, SDT_NOTE, SDT_RULES, SemanticAnalyzer
 
 # The samples folder next to this file, wherever the command is run from.
 SAMPLES_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples")
 
 
 def compile_file(filename):
-    """Run every phase on one file. Returns (tokens, tree, error handler)."""
+    """Run every phase on one file. Returns (tokens, tree, error handler,
+    semantic result)."""
     # utf-8-sig reads normal UTF-8 and also drops the invisible mark (BOM)
     # that some Windows editors put at the start of a file.
     with open(filename, encoding="utf-8-sig") as f:
@@ -45,11 +51,13 @@ def compile_file(filename):
     errors = ErrorHandler(source)        # a fresh, empty one for each file
     tokens = Lexer(errors).run(source)
     tree = Parser(errors).run(tokens)    # parse even after lexical errors
-    return tokens, tree, errors
+    # Step 4: runs only when there were no lexical or syntax errors
+    semantic = SemanticAnalyzer(errors).run(tree)
+    return tokens, tree, errors, semantic
 
 
 def count_errors(errors, phase):
-    """How many of the errors were found by this phase (Lexer or Parser)?"""
+    """How many of the errors were found by this phase (Lexer, Parser ...)?"""
     return len([error for error in errors.errors if error.phase == phase.name])
 
 
@@ -64,9 +72,10 @@ def show_tokens(tokens):
     print(f"\nTotal tokens: {len(tokens)} (including EOF)")
 
 
-def show_file(filename):
-    """Print the token table, the parse tree and the errors of one file."""
-    tokens, tree, errors = compile_file(filename)
+def show_file(filename, details=False):
+    """Print the token table, the parse tree, the semantic check and the
+    errors of one file. details (--semantic): also the type trace and SDT."""
+    tokens, tree, errors, semantic = compile_file(filename)
 
     print(f"\nFile: {filename}\n")
     show_tokens(tokens)
@@ -74,18 +83,82 @@ def show_file(filename):
     print("\nParse tree:\n")
     print_tree(tree)
 
+    show_semantic(semantic, details)
+
     print()
     errors.print_messages()
 
 
 def show_all():
     """Print one summary line for every file in samples/."""
-    print(f"\n{'File':<24} | {'Tokens':>6} | {'Lexical errors':>14} | {'Syntax errors':>13}")
-    print("-" * 25 + "+--------+----------------+--------------")
+    print(f"\n{'File':<24} | {'Tokens':>6} | {'Lexical errors':>14} | {'Syntax errors':>13} | "
+          f"{'Semantic errors':>15} | {'Warnings':>8}")
+    print("-" * 25 + "+--------+----------------+---------------+-----------------+---------")
     for name in sorted(os.listdir(SAMPLES_FOLDER)):
-        tokens, tree, errors = compile_file(os.path.join(SAMPLES_FOLDER, name))
+        tokens, tree, errors, semantic = compile_file(os.path.join(SAMPLES_FOLDER, name))
+        checked = "skipped" if semantic.skipped else len(semantic.errors)
         print(f"{name:<24} | {len(tokens):>6} | {count_errors(errors, Lexer):>14} | "
-              f"{count_errors(errors, Parser):>13}")
+              f"{count_errors(errors, Parser):>13} | {checked:>15} | {len(errors.warnings):>8}")
+
+
+# ---------------------------------------------------------------------------
+# Step 4: the semantic analyzer
+# ---------------------------------------------------------------------------
+def print_rows(headings, rows):
+    """A table with | between the columns, each column as wide as its
+    widest cell. Numbers (int) go to the right, text to the left."""
+    widths = [max([len(str(h))] + [len(str(row[i])) for row in rows]) for i, h in enumerate(headings)]
+
+    def line(cells):
+        parts = [f"{c:>{w}}" if isinstance(c, int) else f"{str(c):<{w}}" for c, w in zip(cells, widths)]
+        return "  " + " | ".join(parts).rstrip()
+
+    print(line(headings))
+    print("  " + "-+-".join("-" * w for w in widths))
+    for row in rows:
+        print(line(row))
+
+
+def show_symbol_tables(scopes):
+    """Every symbol table, Global first. Each one names its parent."""
+    heading("Symbol tables (a name is looked up in its table, then in the parent, up to Global)")
+    for table in scopes.tables:
+        parent = table.parent.name if table.parent else "none"
+        print(f"\nTable {table.id}: {table.name}   ({table.kind}, parent: {parent})")
+        if not table.symbols:
+            print("  (no names)")
+            continue
+        rows = [(s.id, s.name, s.kind, s.type_text(), f"{s.line}:{s.col}", s.details() or "-",
+                 "yes" if s.has_value else "no", ", ".join(map(str, s.used_on)) or "-")
+                for s in table.symbols.values()]
+        print_rows(["Id", "Name", "Kind", "Type", "Declared", "Size / inputs", "Value",
+                    "Used on lines"], rows)
+
+
+def show_semantic(semantic, details):
+    """The symbol tables and the check matrix summary (and with details,
+    the type trace and the SDT rules)."""
+    if semantic.skipped:
+        heading("Semantic analyzer")
+        print("Skipped: fix the lexical and syntax errors first.")
+        return
+    show_symbol_tables(semantic.scopes)
+
+    heading("Semantic checks (the check matrix, one line per category)")
+    counts = semantic.counts()
+    print_rows(["Category", "Pass", "Fail", "Warn"],
+               [(c, counts[c]["PASS"], counts[c]["FAIL"], counts[c]["WARN"]) for c in CATEGORIES])
+    verdict = "PASS" if semantic.passed else "FAIL"
+    print(f"\nSemantic result: {verdict} ({len(semantic.errors)} errors, "
+          f"{len(semantic.warnings)} warnings, {len(semantic.checks)} checks)")
+
+    if details:
+        heading("Type trace (inner expressions first: the types are synthesized bottom-up)")
+        print_rows(["Line", "Expression", "Type", "Rule"],
+                   [(s.line, cut(s.expression, 40), s.type, s.rule) for s in semantic.type_trace])
+        heading("SDT: the semantic rules")
+        print_rows(["Production", "Semantic rule", "Attribute", "Kind"], SDT_RULES)
+        print(f"\n{SDT_NOTE}")
 
 
 # ---------------------------------------------------------------------------
@@ -458,6 +531,7 @@ def main():
         print("       python main.py <file> --lr0 / --slr1 / --clr1 / --lalr1")
         print('       python main.py --lr expr "a ++ b ** c"   or   python main.py --compare')
         print("       python main.py <file> --dfa   or   python main.py <file> --dfa 4")
+        print("       python main.py <file> --semantic")
     elif sys.argv[1] == "--all":
         show_all()
     elif sys.argv[1] == "--grammar":
@@ -481,6 +555,13 @@ def main():
         filename = [word for word in sys.argv[1:] if word != flag][0]
         try:
             show_lr(filename, LR_FLAGS[flag])
+        except FileNotFoundError:
+            print(f"\nError: file not found: {filename}")
+    elif "--semantic" in sys.argv:
+        # the file is the word that is not --semantic:  main.py file --semantic
+        filename = [word for word in sys.argv[1:] if word != "--semantic"][0]
+        try:
+            show_file(filename, details=True)
         except FileNotFoundError:
             print(f"\nError: file not found: {filename}")
     elif "--ll1" in sys.argv:

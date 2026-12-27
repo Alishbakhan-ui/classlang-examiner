@@ -86,7 +86,7 @@ class TestSamples(ParserTestCase):
 
     def test_all_samples_have_no_errors(self):
         names = sorted(os.listdir(SAMPLES_FOLDER))
-        self.assertEqual(len(names), 9)
+        self.assertEqual(len(names), 10)   # 10 since Step 4 added 10_factorial.txt
         for name in names:
             with self.subTest(sample=name):   # names the sample if it fails
                 with open(os.path.join(SAMPLES_FOLDER, name), encoding="utf-8") as f:

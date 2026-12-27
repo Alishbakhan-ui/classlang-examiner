@@ -452,6 +452,71 @@ Called with `< >` like any function. Their names cannot be used as variable or f
 | `toDecimal<x>` | convert to decimal | decimal | `stof(x)` | ``toDecimal<`2.5`>`` | 2.5 |
 | `toText<x>` | convert to text | text | `to_string(x)` | `toText<42>` | `42` as text |
 
+## Semantic rules
+
+The semantic analyzer checks the meaning of a program. It runs only when the tokenizer and the parser found no errors. These rules decide the cases that the sections above leave open.
+
+### Names and scope
+
+- A name cannot be declared again while a global, a function, a function input or a variable of an outer block with that name is in use. `marks total := 0$` outside every function and `marks total := 1$` inside `lecture` is an error.
+- A `rule` gets its value where it is declared: `rule marks PASS$` is an error.
+
+### Empty variables
+
+- A variable declared with no value (`marks x$`) must get a value on every path before it is read. Read before any value is an error; given a value on some paths only (one branch, or only inside a loop) is the warning "`x` may still be empty here".
+- A global declared with no value may still be empty inside a function: reading it before that function gives it a value is the warning "`x` may still be empty here".
+- `x ?= empty` and `x ?! empty` do not read `x`, so they are allowed before `x` has a value.
+- `text t := empty$` gives `t` a value: the value `empty`.
+- `empty` cannot be used in maths: `x ++ empty` is an error.
+- The body of `homework` always runs once, so a value given in it counts after the loop, unless the body has a `break` or `skip`.
+- A block that ends with `answer`, `break` or `skip` is left out when the paths meet again: after `test c [ x := 1$ ] otherwise [ answer 0$ ]`, `x` has a value.
+
+### Types
+
+- `ask` takes the type of its variable only when it is the whole value of a declaration, an assignment or an `answer`: `marks n := ask$` reads marks. Anywhere else `ask` gives text, so `marks n := ask ++ 1$` is maths on text.
+- Dividing by a constant 0 is an error for `//`, `%%`, `//=` and `%%=`: `x // 0`, `x %% <2 -- 2>`.
+- `^^` with marks on both sides and a negative constant power is an error: "A negative power gives a decimal. Write the base as decimal, like `2.0 ^^ --1`".
+- A negative power that is not a constant (`2 ^^ n` with `n` below 0) will be a runtime error.
+- `topper`, `lowest` and `average` take only a list of numbers (text cannot be put in order).
+- `toMarks` and `toDecimal` take a number or text, not `status`. `toText` takes any single value.
+
+### Arrays and lists
+
+- A fixed array needs at least 1 seat: `marks s(0)$` is an error. "An array needs at least 1 seat. Use a list like `marks s()$` for an empty one".
+- The size of a fixed array is a whole number: `marks s(2.5)$` is an error.
+- More starting values than the size is an error; fewer is allowed: `marks s(5) := (1 : 2)$`.
+- A negative constant index is an error: `s(--1)`. An index that is not a constant is checked when the program runs.
+- The items of an array are not checked for being empty: an array or list always counts as having a value.
+- A whole array or list cannot be given a new value: `s := (1 : 2)$` is an error. Change one item: `s(0) := 1$`.
+- Arrays and lists cannot be compared with `?=` or `?!`.
+- `&` joins any value into text, a list too.
+
+### Functions and answer
+
+- A function that gives a value can be called on its own line; the value is thrown away: `add<1 : 2>$`.
+- `lecture` may leave out `answer`, so it has no "answer on every path" check. `answer$` inside `lecture` is an error, because `lecture` gives marks.
+- `answer` outside a function cannot be written: outside every function the grammar allows only declarations.
+
+### Loops
+
+- `from`, `to` and `by` of a `roll` must be marks, because the counter is marks: `roll i from 1.5 to 3` is an error.
+- The number of a `revise` must be marks: `revise 2.5 times` is an error.
+
+### Quiz
+
+- The value of a `quiz` must be marks, decimal or text: a quiz on `status` is an error. "A quiz needs marks, decimal or text, but this is status".
+- Every option value must fit the type of the quiz value. A decimal quiz accepts marks options.
+- `option 1` and `option 1.0` are the same value, so using both is a duplicate.
+
+### Warnings
+
+- A name counts as used when it appears anywhere after its declaration, also when it is only given a value.
+- `report$` uses every variable in scope.
+- A `roll` counter is never warned as unused, and `lecture` is never warned as never called.
+- A function that only calls itself counts as never called.
+- The endless-loop warning is also given for `homework [ ... ] study present$`. An `answer` inside the loop counts as a way out, like `break`.
+- "This line never runs" is given once per block, on the first line after an `answer`. Lines after `break` or `skip` get no warning.
+
 ## Tokens and grammar
 
 ### Token types

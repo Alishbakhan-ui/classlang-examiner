@@ -223,11 +223,11 @@ class TestFullClassLangGrammar(unittest.TestCase):
         self.assertIn("ReturnType → Type", conflict.text())
         self.assertIn("inlined into Function", return_type_reason())
 
-    def test_slr1_clr1_lalr1_accept_all_9_samples(self):
+    def test_slr1_clr1_lalr1_accept_all_samples(self):
         names = sorted(os.listdir(SAMPLES_FOLDER))
-        self.assertEqual(len(names), 9)
+        self.assertEqual(len(names), 10)   # 10 since Step 4 added 10_factorial.txt
         for method in ("SLR(1)", "CLR(1)", "LALR(1)"):
-            self.assertEqual(samples_accepted(method), (9, 9), method)
+            self.assertEqual(samples_accepted(method), (10, 10), method)
 
     def test_broken_program_rejected_on_the_right_line(self):
         # broken.txt forgets the $ after  marks x := 5  on line 2
