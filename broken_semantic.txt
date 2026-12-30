@@ -1,0 +1,102 @@
+@@ broken_semantic.txt - one of each semantic error and warning (Step 4).
+   It has no spelling or grammar mistakes, so the semantic analyzer runs.
+   Every line marked "error:" or "warning:" gives exactly that one message.
+   "answer outside a function" cannot be shown: outside every function the
+   grammar allows only declarations, so the parser stops it first. @@
+
+free greet<text who> [
+    announce `Hello ` & who$
+]
+
+marks grade2<marks score> [               @ error: grade2 does not answer on every path
+    test score ?>= 50 [
+        answer 1$
+    ]
+]
+
+marks twice<marks n : marks spare> [      @ warning: parameter spare is never used
+    answer n ** 2$
+    announce n$                           @ warning: this line never runs (after answer)
+]
+
+text label<marks n> [
+    answer n ++ 1$                        @ error: wrong answer type (marks, not text)
+]
+
+marks first<> [
+    answer second<>$                      @ error: second is written further down
+]
+
+marks second<> [
+    answer 2$
+]
+
+free helper<> [                           @ warning: function helper is never called
+]
+
+marks lecture<> [
+    rule marks PASS := 50$
+    marks score := 75$
+    marks big(5)$
+    marks total$
+    marks maybe$
+    text name := `Ali`$
+    status ok := present$
+
+    announce scor$                        @ error: not enrolled, did you mean score?
+    marks score := 10$                    @ error: declared twice
+    test ok [
+        marks inner := 1$
+        announce inner$
+        text name := `Sara`$              @ error: already in use in an outer block
+        announce name$
+    ]
+    announce inner$                       @ error: used outside its block
+    marks length := 3$                    @ error: built-in name reused
+    announce length$
+    PASS := 60$                           @ error: changing a constant
+    roll i from 1 to 3 [
+        i := 5$                           @ error: changing the roll counter
+    ]
+    score := `high`$                      @ error: wrong type (wrong seat)
+    announce name ++ 1$                   @ error: maths on text
+    announce name ?< `Zara`$              @ error: ordering text
+    promote name$                         @ error: promote on a non-number
+    admit<big : 4>$                       @ error: admit on a fixed array
+    announce total ++ 1$                  @ error: empty variable used before it gets a value
+    announce twice<3>$                    @ error: wrong number of inputs
+    break$                                @ error: break outside a loop
+    roll k from 1 to 10 by 0 [            @ error: roll step by 0
+        announce k$
+    ]
+    test score [                          @ error: condition is not status
+        announce ok$
+    ]
+    announce greet<name>$                 @ error: free function inside an expression
+    quiz score [
+        option 1 => [ announce 1$ ]
+        option 1 => [ announce 2$ ]       @ error: duplicate quiz option value
+    ]
+    announce score // 0$                  @ error: dividing by zero
+    announce big(5)$                      @ error: index outside the fixed array
+    marks seats(0)$                       @ error: a fixed array of size 0
+    announce length<seats>$
+    quiz ok [                             @ error: a quiz on status
+        option 1 => [ announce 1$ ]
+    ]
+    announce 2 ^^ --1$                    @ error: a negative power of marks
+    announce grade2<score> & label<1> & first<> & second<>$
+
+    marks spareMarks := 1$                @ warning: variable never used
+    study present [                       @ warning: study present with no break
+        announce 1$
+    ]
+    roll j from 10 to 1 [                 @ warning: roll from 10 to 1 without by
+        announce j$
+    ]
+    test ok [
+        maybe := 1$
+    ]
+    announce maybe$                       @ warning: maybe may still be empty here
+    answer 0$
+]

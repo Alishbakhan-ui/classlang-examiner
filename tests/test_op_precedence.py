@@ -7,7 +7,9 @@ import unittest
 
 from compiler.lr import tokens_of
 from compiler.op_precedence import (EQUAL, GREATER, LESS, OperatorPrecedenceParser,
-                                    precedence_functions, relation, relation_table)
+                                    epsilon_productions, is_operator_grammar,
+                                    precedence_functions, relation, relation_table,
+                                    variables_side_by_side)
 
 
 def parse(text):
@@ -51,6 +53,20 @@ class TestRelations(unittest.TestCase):
                 self.assertEqual(f[a], g[b], (a, b))
             else:
                 self.assertGreater(f[a], g[b], (a, b))
+
+
+class TestOperatorGrammar(unittest.TestCase):
+    def test_classlang_expressions_are_an_operator_grammar(self):
+        self.assertTrue(is_operator_grammar())
+
+    def test_an_epsilon_production_breaks_rule_1(self):
+        self.assertEqual(epsilon_productions([["E", "++", "E"], []]), [[]])
+        self.assertFalse(is_operator_grammar([["E", "++", "E"], []]))
+
+    def test_two_variables_side_by_side_break_rule_2(self):
+        grammar = [["E", "E"], ["IDENTIFIER"]]
+        self.assertEqual(variables_side_by_side(grammar), [["E", "E"]])
+        self.assertFalse(is_operator_grammar(grammar))
 
 
 class TestStackMethod(unittest.TestCase):

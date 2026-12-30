@@ -37,7 +37,7 @@ The full language is described in [SPEC.md](SPEC.md).
 | --- | --- | --- |
 | 1 | Tokenizer | Splits the source code into tokens |
 | 2 | Syntax Analyzer | Checks the grammar and builds the syntax tree |
-| 3 | Semantic Analyzer | Checks the meaning, such as types and undeclared names |
+| 3 | Semantic Analyzer | Checks types, scope and every answer path, and builds the chained symbol tables |
 | 4 | Intermediate Code | Turns the tree into simple three-address steps |
 | 5 | Optimizer | Makes the intermediate code shorter and faster |
 | 6 | Target Code | Produces Python code that can be run |
@@ -115,16 +115,26 @@ python -m unittest discover tests
 | `07_sum.txt` | a `study` loop that adds the numbers 1 to 5 |
 | `08_class_list.txt` | adding to a list with `admit`, and a `homework ... study` loop |
 | `09_countdown.txt` | `roll` counting down and in steps, `promote` and `round` |
+| `10_factorial.txt` | a recursive function: `factorial` calls itself, and `lecture` calls it |
 
 ## Testing
 
 | File | Tests | What they cover |
 | --- | --- | --- |
 | `tests/test_lexer.py` | 34 | token types, longest match, comments, text, positions and tokenizer errors |
+| `tests/test_dfa.py` | 20 | the tokenizer DFA: token paths, DEAD on errors, traces of every sample and the prefix trie |
 | `tests/test_parser.py` | 51 | precedence, expressions, statements, syntax errors and going on after an error |
 | `tests/test_errors.py` | 2 | the `^` under the right column, and the order of the messages |
+| `tests/test_grammar.py` | 19 | left recursion, left factoring, FIRST and FOLLOW sets |
+| `tests/test_ll1.py` | 13 | the LL(1) table, the stack parser and its errors |
+| `tests/test_lr.py` | 27 | LR(0), SLR(1), CLR(1) and LALR(1) tables, conflicts and the shift-reduce parser |
+| `tests/test_op_precedence.py` | 11 | operator precedence relations, precedence functions and the stack method |
+| `tests/test_sdd.py` | 10 | the SDD examples of the notes (3 * 5 + 4 = 19, 101.101 = 5.625), annotated trees of a program and the S- / L-attributed checker |
+| `tests/test_symbol_table.py` | 14 | the chained symbol tables: lookup through parents, scopes, entries and used lines |
+| `tests/test_semantic.py` | 68 | every semantic error and warning, return paths, empty variables, types on expressions, SDD and 500 changed programs |
+| **Total** | **259** | |
 
-The tests also check that all nine samples pass the tokenizer and the parser without errors.
+The tests also check that all ten samples pass every phase without errors.
 
 ## Team
 

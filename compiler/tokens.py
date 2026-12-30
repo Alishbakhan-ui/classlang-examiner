@@ -182,3 +182,8 @@ SYMBOL_TYPES = {
 # so it always takes the longest match: for "+++" it finds "+++" (INCDEC)
 # before it could wrongly stop at "++" (ARITH).
 SYMBOLS = sorted(SYMBOL_TYPES.keys(), key=len, reverse=True)
+
+# Two more marks of the language that never become a token of their own:
+# the tokenizer reads them itself (see "Tokens and grammar" in the spec).
+TEXT_QUOTE = "`"     # starts and ends a text: `Ali` becomes one TEXT token
+COMMENT_MARK = "@"   # @ starts a note to the end of the line; @@ ... @@ spans lines
