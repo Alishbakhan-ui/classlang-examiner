@@ -4,13 +4,13 @@ op_precedence.py - Step 3C: the operator precedence parser of the textbook
 
 Between two terminals a (the topmost terminal on the stack) and b (the
 current token) there is at most one relation:
-    a <· b   b has higher precedence: shift b (a handle starts at b)
+    a ⋖ b   b has higher precedence: shift b (a handle starts at b)
     a ≐ b    they belong to the same handle: shift b (only  <  ≐  >)
-    a ·> b   a has higher precedence: reduce (the handle ends at a)
+    a ⋗ b   a has higher precedence: reduce (the handle ends at a)
     blank    a mistake
 The relations follow the precedence and associativity of SPEC.md: an
-operator of a higher level is ·> one of a lower level; at the same level a
-left-associative operator is ·> itself and a right-associative one (^^) <·.
+operator of a higher level is ⋗ one of a lower level; at the same level a
+left-associative operator is ⋗ itself and a right-associative one (^^) ⋖.
 
 Only binary operators are in the table. The unary ones (not, negative --,
 prefix and postfix +++ ---) are left out on purpose: -- is both a unary and a
@@ -24,7 +24,7 @@ from compiler.grammar import END, terminal_of
 from compiler.ll1 import TreeNode, describe, show_token
 from compiler.phase import Phase
 
-LESS, EQUAL, GREATER = "<·", "≐", "·>"
+LESS, EQUAL, GREATER = "⋖", "≐", "⋗"
 
 # The levels of SPEC.md (Precedence), highest first, with the associativity
 LEVELS = [
@@ -46,10 +46,39 @@ LEVEL = {op: n for n, (ops, _) in enumerate(LEVELS) for op in ops}
 ASSOCIATIVITY = {op: side for ops, side in LEVELS for op in ops}
 NONTERMINAL = "E"            # the one non-terminal of the reductions
 
+# The grammar the parser reduces by:  E → E op E | < E > | IDENTIFIER | NUMBER
+GRAMMAR = ([[NONTERMINAL, op, NONTERMINAL] for op in OPERATORS]     # E ++ E, E ** E ...
+           + [["<", NONTERMINAL, ">"], ["IDENTIFIER"], ["NUMBER"]])
+
+
+# ---------------------------------------------------------------------------
+# The operator grammar check: the method works only on an operator grammar
+# ---------------------------------------------------------------------------
+def epsilon_productions(productions=GRAMMAR):
+    """Rule 1 of an operator grammar: no ε production. Returns the ones it breaks."""
+    return [symbols for symbols in productions if not symbols]
+
+
+def variables_side_by_side(productions=GRAMMAR, variables=(NONTERMINAL,)):
+    """Rule 2: no two variables next to each other (like E E). Returns the
+    productions that break it."""
+    bad = []
+    for symbols in productions:
+        for left, right in zip(symbols, symbols[1:]):     # every pair of neighbours
+            if left in variables and right in variables:
+                bad.append(symbols)
+                break
+    return bad
+
+
+def is_operator_grammar(productions=GRAMMAR, variables=(NONTERMINAL,)):
+    """True when both rules hold."""
+    return not epsilon_productions(productions) and not variables_side_by_side(productions, variables)
+
 
 def relation(a, b):
     """The relation between a (on the stack) and b (the input), or None."""
-    if a in OPERANDS:                        # a value is ·> what can follow it
+    if a in OPERANDS:                        # a value is ⋗ what can follow it
         return GREATER if b in OPERATORS or b in (">", END) else None
     if b in OPERANDS:                        # a value that comes is shifted
         return LESS if a in OPERATORS or a in ("<", END) else None
@@ -78,10 +107,10 @@ def relation_table():
 # Precedence functions f and g
 # ---------------------------------------------------------------------------
 def precedence_functions(table=None):
-    """Numbers f(a) and g(b) with  a <· b -> f(a) < g(b),  a ≐ b -> f(a) = g(b),
-    a ·> b -> f(a) > g(b). The textbook method:
+    """Numbers f(a) and g(b) with  a ⋖ b -> f(a) < g(b),  a ≐ b -> f(a) = g(b),
+    a ⋗ b -> f(a) > g(b). The textbook method:
       1. make a node f_a and g_a for every terminal; join f_a and g_b if a ≐ b
-      2. an edge f_a -> g_b if a ·> b, and g_b -> f_a if a <· b
+      2. an edge f_a -> g_b if a ⋗ b, and g_b -> f_a if a ⋖ b
       3. f(a) is the length of the longest path from f_a (the same for g)
     If the graph has a cycle there are no functions: returns None."""
     table = table or relation_table()
@@ -152,8 +181,8 @@ class OperatorPrecedenceParser(Phase):
     """The stack method (Dragon book, Algorithm 4.37):
       a = the topmost terminal on the stack, b = the current token
       a = b = EOF        -> accept
-      a <· b or a ≐ b    -> shift b
-      a ·> b             -> reduce: pop until the top terminal is <· the
+      a ⋖ b or a ≐ b    -> shift b
+      a ⋗ b             -> reduce: pop until the top terminal is ⋖ the
                             terminal popped last; the popped part (the handle)
                             becomes one E
       no relation        -> error"""
@@ -203,7 +232,7 @@ class OperatorPrecedenceParser(Phase):
                 return self.fail(steps, token, f"no relation between {shown} and {describe(token)}")
 
     def pop_handle(self, stack):
-        """Pop until the top terminal is <· the terminal popped last. An E
+        """Pop until the top terminal is ⋖ the terminal popped last. An E
         right below the handle belongs to it too (the left operand)."""
         handle = []
         while True:
