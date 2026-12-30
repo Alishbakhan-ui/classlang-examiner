@@ -13,7 +13,7 @@ from compiler.lexer import Lexer
 from compiler.ll1 import LL1Parser
 from compiler.lr import LRParser, classlang_tables
 from compiler.parser import Parser
-from compiler.semantic import SDT_RULES, SemanticAnalyzer, attribute_text, expr_text
+from compiler.semantic import SDD_RULES, SemanticAnalyzer, attribute_text, expr_text
 from compiler.ast_nodes import Output, VarDecl
 
 PROJECT_FOLDER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -341,7 +341,7 @@ class TestNoFloods(SemanticTest):
 
 
 class TestTypesOnExpressions(unittest.TestCase):
-    """The types (and constant values) written on the nodes: the SDT."""
+    """The types (and constant values) written on the nodes: the SDD."""
 
     def value_of(self, expression, declarations=""):
         result, tree = analyze(lecture(*(declarations.split("|") if declarations else []),
@@ -386,8 +386,8 @@ class TestTypesOnExpressions(unittest.TestCase):
                          ["1", "2", "3", "2 ** 3", "1 ++ 2 ** 3", "0"])
         self.assertEqual(expr_text(tree.items[-1].body[0].value), "1 ++ 2 ** 3")
 
-    def test_sdt_rules_say_synthesized_and_inherited(self):
-        kinds = " ".join(rule[3] for rule in SDT_RULES)
+    def test_sdd_rules_say_synthesized_and_inherited(self):
+        kinds = " ".join(rule[3] for rule in SDD_RULES)
         self.assertIn("synthesized", kinds)
         self.assertIn("inherited", kinds)
 

@@ -42,8 +42,10 @@ from compiler.ll1 import (LL1Parser, NOTES_INPUT, input_text, parse_notes_exampl
 from compiler.parser import Parser
 from compiler import lr                       # Step 3C: the LR parsers
 from compiler import op_precedence as op      # Step 3C: operator precedence
-from compiler.semantic import (CATEGORIES, SDT_NOTE, SDT_RULES, SemanticAnalyzer,   # Step 4
-                               attribute_text)
+from compiler.semantic import (CATEGORIES, SDD_NOTE, SDD_RULES, SemanticAnalyzer,   # Step 4
+                               attribute_text, attribution, expr_text)
+from compiler import sdd                     # Step 4: the 4 steps of the SDD notes
+from compiler.sdd import classify            # the S- or L-attributed checker
 
 # The editor with line numbers is an extra package (see requirements.txt).
 # Without it the app still works, with a plain text box as the editor.
@@ -582,6 +584,21 @@ div[class*="st-key-"][class*="-setup"] [data-testid="stTextInput"] input { font-
 .algo .hint { display: inline; font-weight: 400; }
 .algo.checks { list-style: none; padding-left: 0; margin: 0.5rem 0; }
 .banner.fact { margin-top: 0.5rem; }
+/* Step 4: the S- and L-attributed rules side by side; one column when narrow */
+.slrules { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin-bottom: 0.5rem; }
+@media (max-width: 700px) { .slrules { grid-template-columns: 1fr; } }
+.slrules ol, .banner ul { margin: 0.25rem 0 0; padding-left: 1.25rem; }
+.whynote .algo { font-size: var(--small); }
+/* The SDD table: wide monospace columns, so a rule does not wrap into a strip */
+.sddtable td.code { font-family: var(--mono); white-space: normal; }
+.sddtable td:first-child { white-space: nowrap; }
+.sddtable td:nth-child(2) { min-width: 36ch; }
+.whynote ul { margin: 0.25rem 0; padding-left: 1.25rem; }
+/* S or L: a short chip, the letter says it (not only the colour) */
+.slchip { display: inline-block; min-width: 1.5rem; padding: 0 0.375rem; text-align: center;
+          border: 1px solid var(--accent); border-radius: 999px; font: 600 var(--small) var(--mono);
+          color: var(--accent); background: var(--accent-soft); cursor: help; }
+.slchip.l { border-color: var(--l-statement); color: var(--keyword); background: var(--n-statement); }
 /* The full grammar's table of states */
 .statetable th[scope="row"] { position: static; background: none; font-family: var(--mono);
                               font-weight: 600; color: var(--text); white-space: nowrap; }
@@ -1634,7 +1651,7 @@ def outline_html(view, depth=0):
         label = f'<span class="box {view.kind}"{tip}>{escape(view.title)}</span>'
         if view.detail:
             label += f' <span class="detail">{escape(view.detail)}</span>'
-        if view.note:                        # Step 4: the attributes of the SDT
+        if view.note:                        # Step 4: the attributes of the SDD
             label += f' <span class="attr">{escape(view.note)}</span>'
     if not view.children:
         return f'<div class="leaf">{label}</div>'
@@ -4044,7 +4061,7 @@ def general_dfa():
 # ---------------------------------------------------------------------------
 # 4e. The Semantic and Symbol Table tabs (Step 4)
 # ---------------------------------------------------------------------------
-SEMANTIC_TABS = ["Summary", "Check Matrix", "Errors", "Type Trace", "SDT"]
+SEMANTIC_TABS = ["Summary", "Check Matrix", "Errors", "Type Trace", "SDD", "Annotated Tree"]
 SEMANTIC_HINTS = {
     "Summary": "Did the program pass the semantic check? The table counts the checks "
                "of each kind that passed, failed or gave a warning.",
@@ -4054,23 +4071,29 @@ SEMANTIC_HINTS = {
               "program, not in its spelling or grammar.",
     "Type Trace": "How the type of every expression was found. Inner parts come first, "
                   "because the types are worked out bottom-up.",
-    "SDT": "Syntax directed translation: the parse tree with the attributes written on "
-           "each expression, and the semantic rules that work them out.",
+    "SDD": "Syntax directed definition: the grammar with its semantic rules (S or L for "
+           "each), and a checker for S- and L-attributed rules.",
+    "Annotated Tree": "The 4 steps of the notes: the grammar, the SDD, the parse tree, and "
+                      "the annotated parse tree with every attribute written at its node.",
 }
-SEMANTIC_KEYS = ["sdt_part", "checks_show", "checks_category", "trace_line"]
+SEMANTIC_KEYS = ["sdd_part", "checks_show", "checks_category", "trace_line", "ann_expr"]
 RESULT_WORDS = {"PASS": "Passed", "FAIL": "Failed", "WARN": "Warning"}
 SKIPPED_TEXT = ("The tokenizer or the parser found errors. Fix them first: the meaning of a "
                 "program can only be checked when its spelling and grammar are right.")
 
 
 def semantic_tabs(result):
-    """The Semantic tab and its five sub-tabs."""
+    """The Semantic tab and its six sub-tabs."""
     with st.container(key="semantic-tabs"):
         tabs = st.tabs(SEMANTIC_TABS)
         for tab, name in zip(tabs, SEMANTIC_TABS):
             with tab:
                 st.html(f'<p class="hint">{SEMANTIC_HINTS[name]}</p>')
-                if result is None:
+                if name == "Annotated Tree":
+                    annotated_tab(result)          # its two examples need no program
+                elif name == "SDD":
+                    sdd_tab(result)                # its rules and checker need no program
+                elif result is None:
                     st.html(empty_box("Not checked yet", "Press Compile to run the semantic analyzer."))
                 elif result["semantic"].skipped:
                     st.html(empty_box("Semantic check skipped", SKIPPED_TEXT))
@@ -4082,8 +4105,6 @@ def semantic_tabs(result):
                     semantic_errors_tab(result)
                 elif name == "Type Trace":
                     type_trace_tab(result["semantic"])
-                else:
-                    sdt_tab(result)
 
 
 def verdict_banner(semantic):
@@ -4175,30 +4196,203 @@ def type_trace_tab(semantic):
             f'<tbody>{rows}</tbody></table></div>')
 
 
-def sdt_view(node):
+def sdd_view(node):
     """The syntax tree as ViewNodes, like rd_view, with the attributes that
     the semantic analyzer wrote on each expression as a third line."""
     title, _, detail = node.label().partition(" ")
     kind = "group" if isinstance(node, Group) else node_kind(node)
-    children = [sdt_view(child) for child in node.children() if child is not None]
+    children = [sdd_view(child) for child in node.children() if child is not None]
     # attribute_text gives "" for a node that is not an expression
     return ViewNode(title, detail, kind, children, note=attribute_text(node))
 
 
-def sdt_tab(result):
-    """The annotated parse tree and the table of semantic rules."""
+def sdd_tab(result):
+    """The SDD sub-tab in the order of the notes: Step 1 the grammar, Step 2
+    the SDD (a clean table, the details in a "Why?" note under it), then the
+    S- or L-attributed card with its checker. The whole program's syntax tree
+    with its attributes is kept at the end, closed."""
+    productions = "".join(f"<div>{escape(rule[0])}</div>" for rule in SDD_RULES)
+    st.html("<h3>Step 1 Grammar</h3>" + rules_box([productions]))
+    st.html("<h3>Step 2 SDD</h3>" + sdd_table_html() + sdd_why_html())
+    sl_card()
+    with st.expander("The whole program's syntax tree with its attributes", expanded=False):
+        program_attribute_tree(result)
+
+
+def sl_chip(letter, reason):
+    """S or L as a short chip; the reason shows when the mouse is over it."""
+    return f'<span class="slchip {letter.lower()}" title="{escape(reason)}">{letter}</span>'
+
+
+def sdd_table_html():
+    """The SDD as in the notes: Production | Semantic rule | Type (S or L)."""
+    rows = ""
+    for rule in SDD_RULES:
+        production, semantic_rule = rule[0], rule[1]
+        letter, reason = attribution(rule)
+        rows += (f'<tr><td class="code">{escape(production)}</td>'
+                 f'<td class="code">{escape(semantic_rule)}</td>'
+                 f"<td>{sl_chip(letter, reason)}</td></tr>")
+    return ('<div class="scrollbox" tabindex="0"><table class="grid sddtable"><thead><tr>'
+            "<th>Production</th><th>Semantic rule</th><th>Type (S or L)</th>"
+            f"</tr></thead><tbody>{rows}</tbody></table></div>")
+
+
+def sdd_why_html():
+    """The small "Why?" note under the table: for each rule its attributes,
+    synthesized or inherited, and why it is S or L."""
+    items = ""
+    for rule in SDD_RULES:
+        production, _, attributes, kind = rule
+        letter, reason = attribution(rule)
+        items += (f"<li><code>{escape(production)}</code>: <b>{letter}</b>, {escape(reason)}. "
+                  f"Attributes {escape(attributes)}, {escape(kind)}.</li>")
+    return ('<details class="whynote"><summary>Why? S or L for each rule</summary>'
+            f"<p>{escape(SDD_NOTE)}</p><ul>{items}</ul></details>")
+
+
+def program_attribute_tree(result):
+    """The syntax tree of the whole program (or one statement) with the
+    type = value the semantic analyzer wrote on each expression."""
+    if result is None:
+        st.html(empty_box("No program tree yet", "Press Compile to see it."))
+        return
+    if result["semantic"].skipped:
+        st.html(empty_box("Semantic check skipped", SKIPPED_TEXT))
+        return
     lines = result["source"].split("\n")
-    st.html("<h3>Annotated parse tree</h3>")
     statements = [(statement_label(lines, node.line, node.col), node)
                   for node in rd_statements(result["tree"])]
     legend = tree_legend().replace(
         "</div>", '<span><i class="attrkey"></i>Third line: type = value (synthesized)</span></div>')
-    tree_viewer("sdt", [("Whole program", result["tree"])] + statements, sdt_view, legend)
-    st.html("<h3>Semantic rules</h3>"
-            f'<div class="banner note"><b>S- and L-attributed</b>{escape(SDT_NOTE)}</div>'
-            '<div class="scrollbox" tabindex="0">'
-            + html_table(["Production", "Semantic rule", "Attribute", "Synthesized or inherited"],
-                         SDT_RULES, code_columns=(0, 1)) + "</div>")
+    tree_viewer("sdd", [("Whole program", result["tree"])] + statements, sdd_view, legend)
+
+# ----- The Annotated Tree sub-tab: the 4 steps of the notes -----
+ANNOTATED_SOURCES = ["My program", "Expression evaluation", "Binary to decimal"]
+ANNOTATED_LEGEND = ('<div class="legend"><span><b>↑</b> synthesized: worked out from the children</span>'
+                    "<span><b>↓</b> inherited: from the parent or a left sibling</span>"
+                    "<span><b>lexval</b> the text the tokenizer read</span></div>")
+
+
+def annotated_dot(tree, with_attributes):
+    """An annotated tree as DOT, root at the top, like the Notes-style LL(1)
+    tree: the symbol, the text of a terminal under it, and (Step 4) every
+    attribute on its own line, like E.val = 19 ↑."""
+    lines = []
+
+    def add(node):
+        """Add one box and everything below it. Returns its name in DOT."""
+        name = f"n{len(lines)}"                              # every box needs its own name
+        label = [node.symbol]
+        if node.lexeme and node.lexeme != node.symbol:       # NUMBER, then 5 under it
+            label.append(node.lexeme)
+        if with_attributes:
+            label += [sdd.attr_text(node, attr) for attr in node.attrs]
+        look = "nonterminal" if node.children else "terminal"
+        text = "\\n".join(dot_text(part) for part in label)  # \n: a new line in the box
+        lines.append(f'{name} [label="{text}", class={look}];')
+        for child in node.children:
+            lines.append(f"{name} -> {add(child)};")
+        return name
+
+    add(tree)
+    return "digraph tree {" + TREE_STYLE + "\n".join(lines) + "}"
+
+
+def four_steps(example):
+    """The 4 steps of the notes for one example, each under a numbered heading."""
+    grammar = "".join(f"<div>{escape(line)}</div>" for line in example.grammar)
+    st.html("<h3>Step 1 Grammar</h3>" + rules_box([grammar]))
+
+    kinds = {sdd.SYNTHESIZED: "↑ synthesized", sdd.INHERITED: "↓ inherited (and ↑ synthesized)"}
+    rows = [(production, rule, kinds[kind]) for production, rule, kind in example.rules]
+    st.html("<h3>Step 2 SDD</h3>"
+            + html_table(["Production", "Semantic rule", "Attributes"], rows, code_columns=(0, 1)))
+
+    st.html(f'<h3>Step 3 Parse tree</h3><p class="hint">The parse tree of '
+            f"<code>{escape(example.text)}</code>, no attributes yet.</p>")
+    with st.container(key="ann-parse-tree-fit"):
+        st.graphviz_chart(annotated_dot(example.tree, False))
+
+    st.html("<h3>Step 4 Annotated parse tree</h3>"
+            '<p class="hint">The same tree with the attributes written at each node. The '
+            "synthesized ones are worked out bottom-up: the children first.</p>" + ANNOTATED_LEGEND)
+    with st.container(key="ann-annotated-tree-fit"):
+        st.graphviz_chart(annotated_dot(example.tree, True))
+    order = "".join(f"<li>{escape(step)}</li>" for step in sdd.evaluation_order(example.tree))
+    st.html(f'<div class="banner good"><b>Result</b>{escape(example.answer)}</div>'
+            '<details class="whynote"><summary>The order of the bottom-up evaluation</summary>'
+            f'<ol class="algo">{order}</ol></details>')
+
+
+def program_choice(result):
+    """My program: a menu of the expressions the semantic analyzer checked,
+    labelled with their line, and the example of the one chosen (or None)."""
+    if result is None:
+        st.html(empty_box("Not checked yet", "Press Compile to see the expressions of your "
+                                             "program, or choose one of the two examples."))
+        return None
+    if result["semantic"].skipped:
+        st.html(empty_box("Semantic check skipped", SKIPPED_TEXT))
+        return None
+    found = sdd.program_expressions(result["tree"])
+    if not found:
+        st.html(empty_box("No expressions", "This program has no expressions to annotate."))
+        return None
+    labels = [f"Line {node.line}: {expr_text(node)}" for node, _ in found]
+    choice = st.selectbox("Expression", range(len(found)), key="ann_expr",
+                          format_func=lambda i: labels[i])
+    node, statement = found[choice]
+    return sdd.program_example(node, statement, expr_text(node))
+
+
+def annotated_tab(result):
+    """The Annotated Tree sub-tab: my program or one of the two examples of
+    the notes, each in the same 4 steps."""
+    source = st.segmented_control("Example", ANNOTATED_SOURCES, default=ANNOTATED_SOURCES[0],
+                                  required=True, key="ann_source", label_visibility="collapsed")
+    if source == "Expression evaluation":
+        example = sdd.evaluation_example()
+    elif source == "Binary to decimal":
+        example = sdd.binary_example()
+    else:
+        example = program_choice(result)
+        if example is None:
+            return
+    four_steps(example)
+
+
+# ----- The S- or L-attributed card of the SDD sub-tab -----
+# The rules of the notes, side by side
+SL_RULES = [("S-attributed", ["Uses only synthesized attributes.",
+                              "Semantic actions are placed at the right end of the production (postfix).",
+                              "Attributes are evaluated bottom-up."]),
+            ("L-attributed", ["Uses synthesized and inherited attributes, but each inherited "
+                              "attribute only from the parent or left siblings.",
+                              "Semantic actions are placed anywhere on the right side of the production.",
+                              "Attributes are evaluated by traversing the parse tree depth-first, "
+                              "left to right."])]
+SL_EXAMPLE = "A → B C { B.i = A.i ; C.i = B.i ; A.s = C.s }"
+
+
+def sl_card():
+    """The card "S-attributed or L-attributed?": the two rules of the notes
+    side by side, numbered 1 to 3 in the order of the notes, then a checker
+    for one production typed in the box."""
+    columns = ""
+    for name, points in SL_RULES:
+        items = "".join(f"<li>{escape(point)}</li>" for point in points)
+        columns += f'<div class="note"><div class="head"><b>{name}</b></div><ol>{items}</ol></div>'
+    st.html(f'<h3>S-attributed or L-attributed?</h3><div class="slrules">{columns}</div>')
+    text = st.text_input("Check one production", value=SL_EXAMPLE, key="sl_check",
+                         help="The production, then its rules in { } with ; between them. "
+                              "Write E1, E2 when a symbol comes twice.")
+    answer = classify(text)
+    look = "bad" if answer.answer == "Neither" else "good"
+    mark = "✗" if answer.answer == "Neither" else "✓"
+    reasons = "".join(f"<li>{escape(reason)}</li>" for reason in answer.reasons)
+    st.html(f'<div class="banner {look}"><b>{mark} {answer.answer}</b><ul>{reasons}</ul></div>')
+
 
 
 def symbol_table_tab(result):

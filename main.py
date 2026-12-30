@@ -13,7 +13,7 @@ Usage:
     python main.py samples/07_sum.txt --dfa     the DFA path of every token (Step 2B)
     python main.py samples/07_sum.txt --dfa 4   only the tokens of line 4
     python main.py samples/04_result_card.txt --semantic
-                                                also the type trace and the SDT rules (Step 4)
+                                                also the type trace and the SDD rules (Step 4)
 
 Step 3: runs Phase 1 (the tokenizer) and Phase 2 (the syntax analyzer).
 Step 3B adds the textbook LL(1) analysis next to the real parser.
@@ -35,7 +35,7 @@ from compiler.ll1 import LL1Parser, input_text, stack_text, tree_lines
 from compiler import lr
 from compiler import op_precedence as op
 from compiler.dfa import path_text, trace_source
-from compiler.semantic import CATEGORIES, SDT_NOTE, SDT_RULES, SemanticAnalyzer
+from compiler.semantic import CATEGORIES, SDD_NOTE, SDD_RULES, SemanticAnalyzer
 
 # The samples folder next to this file, wherever the command is run from.
 SAMPLES_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples")
@@ -74,7 +74,7 @@ def show_tokens(tokens):
 
 def show_file(filename, details=False):
     """Print the token table, the parse tree, the semantic check and the
-    errors of one file. details (--semantic): also the type trace and SDT."""
+    errors of one file. details (--semantic): also the type trace and SDD."""
     tokens, tree, errors, semantic = compile_file(filename)
 
     print(f"\nFile: {filename}\n")
@@ -137,7 +137,7 @@ def show_symbol_tables(scopes):
 
 def show_semantic(semantic, details):
     """The symbol tables and the check matrix summary (and with details,
-    the type trace and the SDT rules)."""
+    the type trace and the SDD rules)."""
     if semantic.skipped:
         heading("Semantic analyzer")
         print("Skipped: fix the lexical and syntax errors first.")
@@ -156,9 +156,9 @@ def show_semantic(semantic, details):
         heading("Type trace (inner expressions first: the types are synthesized bottom-up)")
         print_rows(["Line", "Expression", "Type", "Rule"],
                    [(s.line, cut(s.expression, 40), s.type, s.rule) for s in semantic.type_trace])
-        heading("SDT: the semantic rules")
-        print_rows(["Production", "Semantic rule", "Attribute", "Kind"], SDT_RULES)
-        print(f"\n{SDT_NOTE}")
+        heading("SDD: the semantic rules")
+        print_rows(["Production", "Semantic rule", "Attribute", "Kind"], SDD_RULES)
+        print(f"\n{SDD_NOTE}")
 
 
 # ---------------------------------------------------------------------------

@@ -12,8 +12,8 @@ its meaning, following SPEC.md:
 
 It walks the syntax tree from top to bottom. For every expression it works
 out a type (and the value, when it is a constant) and writes them on the node
-as node.attr_type and node.attr_value. This is syntax directed translation:
-see SDT_RULES at the end of this file.
+as node.attr_type and node.attr_value. This is a syntax directed definition
+(SDD): see SDD_RULES at the end of this file.
 
 It runs only when the tokenizer and the parser found no errors: on a broken
 tree it would only report mistakes that are not really there.
@@ -120,7 +120,7 @@ def accepts(kind, type_):
 
 
 # ---------------------------------------------------------------------------
-# Constant values (the "value" attribute of the SDT)
+# Constant values (the "value" attribute of the SDD)
 # ---------------------------------------------------------------------------
 def as_text(value):
     """A value as & would join it: present, absent, 3, 3.5 or the text."""
@@ -462,6 +462,7 @@ class SemanticAnalyzer(Phase):
         """The symbol that a name in the code means, looked up from the current
         table through its parents. Records the line where it is used.
         Reports an unknown name once per scope and returns None."""
+        node.attr_scope = self.scopes.current.name     # inherited: the scope it is looked up from
         symbol = self.scopes.lookup(name)
         if symbol is not None:
             if node.line not in symbol.used_on:
@@ -974,6 +975,7 @@ class SemanticAnalyzer(Phase):
         it (an inherited attribute). statement: a call on its own line."""
         if node is None:
             return ERROR
+        node.attr_expected = expected      # inherited: the type it must fit (None: no such type)
         type_, value, rule = self.check_expression(node, expected, statement)
         node.attr_type = type_
         node.attr_value = value
@@ -1258,10 +1260,11 @@ class SemanticAnalyzer(Phase):
 
 
 # ---------------------------------------------------------------------------
-# Syntax directed translation (SDT): the semantic rules, textbook style.
-# E1 and T are the parts of the production; .type and .val are attributes.
+# Syntax directed definition (SDD): the grammar with its semantic rules,
+# textbook style. E1 and T are the parts of the production; .type and .val
+# are attributes.
 # ---------------------------------------------------------------------------
-SDT_RULES = [
+SDD_RULES = [
     # (production, semantic rule, attribute, synthesized or inherited)
     ("E → E1 ++ T  (also -- ** %% ^^)",
      "E.type = combine(E1.type, T.type)  (marks only if both are marks); E.val = E1.val op T.val",
@@ -1292,8 +1295,30 @@ SDT_RULES = [
     ("S → answer E $", "check fits(S.return, E.type)", "S.return", "inherited"),
 ]
 
-SDT_NOTE = ("The checker is S-attributed for expressions: every type and value is "
+SDD_NOTE = ("The checker is S-attributed for expressions: every type and value is "
             "synthesized, worked out from the children, bottom-up. It is L-attributed "
             "where the scope, the expected type (for ask) and the return type are passed "
             "down: those are inherited from the parent or from the left siblings, which "
             "are checked first.")
+
+
+# Why each rule with an inherited attribute is L-attributed (the other rules
+# have only synthesized attributes, so they are S-attributed)
+L_REASONS = {
+    "F → IDENT": "F.scope is inherited from the parent: the scope of the statement",
+    "F → ask": "F.expected is inherited from the declaration or assignment above it",
+    "Decl → T IDENT := E": "E.expected comes from T, a left sibling; Decl.scope from the parent",
+    "Block → [ S ]": "S.scope comes from the parent, Block",
+    "Func → T IDENT < P > Block": "Block.return comes from T, a left sibling",
+    "S → answer E $": "S.return is inherited from the function around it (the parent)",
+}
+
+
+def attribution(rule):
+    """S or L for one row of SDD_RULES, and why. A rule that only works out
+    synthesized attributes is S-attributed; a rule that uses an inherited one
+    (only from the parent or a left sibling) is L-attributed."""
+    production, _, _, kind = rule
+    if "inherited" in kind:
+        return "L", L_REASONS.get(production, "uses an inherited attribute")
+    return "S", "only synthesized attributes, worked out from the children"
