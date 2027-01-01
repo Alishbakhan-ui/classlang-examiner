@@ -24,10 +24,10 @@ message:  expected `$` but found `announce`  instead of "no rule for Postfix'".
 
 from dataclasses import dataclass, field
 
-from compiler.errors import CompilerMessage, ErrorHandler
-from compiler.grammar import END, EPSILON, ARROW, analyze, classlang_analysis, terminal_of
+from compiler.errors import CompilerMessage
+from compiler.grammar import END, EPSILON, ARROW, classlang_analysis, terminal_of
 from compiler.phase import Phase
-from compiler.tokens import Token, TokenType
+from compiler.tokens import TokenType
 
 # An error message lists the expected tokens if there are at most this many.
 # Otherwise it names the rule, e.g. "expected a Statement".
@@ -207,39 +207,6 @@ def input_text(tokens, limit=None):
     if limit is not None and len(tokens) > limit:
         shown.append("…")
     return " ".join(shown)
-
-
-# ---------------------------------------------------------------------------
-# The example of the notes (page 17): the textbook expression grammar and
-# the input  id + id . It uses + * ( ) id, not ClassLang's tokens.
-# ---------------------------------------------------------------------------
-NOTES_GRAMMAR = """
-E  -> T E'
-E' -> + T E' | ε
-T  -> F T'
-T' -> * F T' | ε
-F  -> ( E ) | id
-"""
-NOTES_INPUT = "id + id"
-
-
-def notes_tokens(text):
-    """The tokens of the example, one for each word. The ClassLang lexer does
-    not know + or id, so they are made here: the value is the terminal."""
-    tokens = []
-    col = 1
-    for word in text.split():
-        kind = TokenType.KEYWORD if word.isalpha() else TokenType.ARITH   # id, or + * ( )
-        tokens.append(Token(kind, word, 1, col))
-        col += len(word) + 1                    # the word and the space after it
-    tokens.append(Token(TokenType.EOF, "", 1, col))
-    return tokens
-
-
-def parse_notes_example(text=NOTES_INPUT):
-    """Run the LL(1) parser on the example. Returns (analysis, LL1Result)."""
-    analysis = analyze(NOTES_GRAMMAR)
-    return analysis, LL1Parser(ErrorHandler(text), analysis).run(notes_tokens(text))
 
 
 def tree_lines(node, indent="", last=True, top=True):

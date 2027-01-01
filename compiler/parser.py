@@ -92,8 +92,6 @@ class Parser(Phase):
         # Trace mode: what was recorded (used only when self.tracing is True)
         self.trace = []              # list of TraceEvent
         self.call_stack = []         # the parse functions running now
-        self.call_counts = {}        # (caller, called) -> how many calls
-        self.self_calls = set()      # functions that called themselves
 
         # Above 0: some ] is missing. Below 0: some [ is missing.
         # This helps to choose the best way to go on after a bracket error.
@@ -156,14 +154,7 @@ class Parser(Phase):
     # =======================================================================
 
     def trace_enter(self, name):
-        """A parse function starts. Count the call from the function that
-        is running now; a function that calls itself is marked."""
-        if self.call_stack:
-            caller = self.call_stack[-1]
-            pair = (caller, name)
-            self.call_counts[pair] = self.call_counts.get(pair, 0) + 1
-            if caller == name:
-                self.self_calls.add(name)
+        """A parse function starts."""
         self.trace.append(TraceEvent("enter", name, len(self.call_stack),
                                      self.current.line, self.current.col))
         self.call_stack.append(name)

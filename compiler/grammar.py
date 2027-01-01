@@ -133,6 +133,20 @@ Call         -> IDENTIFIER < ExprList > | IDENTIFIER < >
 ExprList     -> ExprList : Expr | Expr
 """
 
+# The rules of ORIGINAL_GRAMMAR under the 4 headings of the Grammar page
+GRAMMAR_GROUPS = [
+    ("Program and functions", ["Program", "TopItem", "MainFunction", "Function", "Params",
+                               "Param", "Type", "Block", "Statements"]),
+    ("Declarations", ["Declaration", "DeclRest", "VariableRest", "MoreNames", "ArrayRest",
+                      "ArrayValues"]),
+    ("Statements", ["Statement", "Assignment", "AssignOp", "Target", "IncDec", "Promote",
+                    "IfStmt", "Retests", "Quiz", "Options", "Option", "Literals", "Literal",
+                    "WhileLoop", "DoWhile", "Roll", "Revise", "Output", "Report", "Answer"]),
+    ("Expressions", ["Expr", "OrExpr", "AndExpr", "NotExpr", "Equality", "Relation",
+                     "Additive", "Term", "Unary", "Power", "Postfix", "Primary", "Call",
+                     "ExprList"]),
+]
+
 # Constructs of SPEC.md that could not be made LL(1) and are left out of the
 # grammar, as (construct, reason). Every construct fits, so the list is empty.
 # Two of them need one more token at first sight (marks lecture<> against
@@ -164,6 +178,16 @@ def parse_grammar(text):
                 symbols = []                     # ε is the empty production
             grammar[name].append(symbols)
     return grammar
+
+
+def grammar_text(grammar):
+    """A grammar dict written back as text, in the format of ORIGINAL_GRAMMAR,
+    so that analyze() can run on it:  Type -> marks | text"""
+    lines = []
+    for name, productions in grammar.items():
+        right = " | ".join(" ".join(symbols) or EPSILON for symbols in productions)
+        lines.append(f"{name} -> {right}")
+    return "\n".join(lines)
 
 
 def copy_grammar(grammar):

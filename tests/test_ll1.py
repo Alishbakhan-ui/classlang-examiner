@@ -12,7 +12,7 @@ from compiler.ast_nodes import print_tree
 from compiler.errors import ErrorHandler
 from compiler.grammar import EPSILON, END, classlang_analysis
 from compiler.lexer import Lexer
-from compiler.ll1 import LL1Parser, parse_notes_example
+from compiler.ll1 import LL1Parser
 from compiler.parser import Parser
 
 # tests/ and samples/ are side by side, so go up one folder and into samples/.
@@ -139,18 +139,6 @@ class RejectTests(unittest.TestCase):
 
 class TraceTests(unittest.TestCase):
 
-    def test_unary_calls_itself(self):
-        parser, _, errors = rd("marks lecture<> [ announce --5$ ]", trace=True)
-        self.assertEqual(errors, [])
-        self.assertIn("parse_unary", parser.self_calls)
-        self.assertEqual(parser.call_counts[("parse_unary", "parse_unary")], 1)
-        parser, _, _ = rd("marks lecture<> [ announce -- --5$ ]", trace=True)
-        self.assertEqual(parser.call_counts[("parse_unary", "parse_unary")], 2)
-
-    def test_no_self_call_without_a_minus(self):
-        parser, _, _ = rd("marks lecture<> [ announce 5$ ]", trace=True)
-        self.assertNotIn("parse_unary", parser.self_calls)
-
     def test_trace_does_not_change_the_tree(self):
         programs = samples() + [("broken.txt", read(os.path.join(PROJECT_FOLDER, "broken.txt")))]
         for name, source in programs:
@@ -174,27 +162,6 @@ class TraceTests(unittest.TestCase):
     def test_trace_is_off_by_default(self):
         parser, _, _ = rd("marks lecture<> [ announce --5$ ]", trace=False)
         self.assertEqual(parser.trace, [])
-        self.assertEqual(parser.call_counts, {})
-
-
-def shape(node):
-    """A tree as one line: E(T(F(id) T'(ε)) ...)"""
-    if not node.children:
-        return node.symbol
-    return f"{node.symbol}({' '.join(shape(child) for child in node.children)})"
-
-
-class TestNotesExample(unittest.TestCase):
-    def test_id_plus_id_gives_the_tree_of_the_notes(self):
-        _, result = parse_notes_example()
-        self.assertTrue(result.accepted)
-        self.assertEqual(shape(result.tree),
-                         "E(T(F(id) T'(ε)) E'(+ T(F(id) T'(ε)) E'(ε)))")
-
-    def test_leaves_keep_their_tokens(self):
-        _, result = parse_notes_example()
-        plus = result.tree.children[1].children[0]
-        self.assertEqual((plus.token.value, plus.token.col), ("+", 4))
 
 
 if __name__ == "__main__":

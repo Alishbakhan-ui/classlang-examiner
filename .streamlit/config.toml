@@ -10,6 +10,10 @@ textColor = "#1f2a3d"
 font = "sans-serif"
 codeFont = "monospace"
 
+[runner]
+magicEnabled = false                   # the app shows everything with st.*, so Streamlit
+                                       # need not rewrite app.py for "magic" when it starts
+
 [client]
 toolbarMode = "minimal"                # hide the developer buttons at the top
 

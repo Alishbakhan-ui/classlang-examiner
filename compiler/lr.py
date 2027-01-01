@@ -23,6 +23,7 @@ state is a dict:  item -> set of lookaheads  (an empty set for LR(0)/SLR(1)).
 """
 
 import os
+import re                     # finds the production number in "reduce by r12: ..."
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -450,6 +451,7 @@ class LRStep:
     cell: tuple = None     # (state, terminal): the ACTION cell that was used
     popped: int = 0        # how many cells this step takes off the stack
     pushed: list = field(default_factory=list)   # the cells it puts on
+    line: int = 0          # a reduce: the line where the production starts
 
 
 @dataclass
@@ -493,8 +495,9 @@ class LRParser(Phase):
         if table.conflicts:                    # two actions in a cell: cannot parse
             return LRResult(False, [], skipped=conflict_reason(table))
 
-        # Each cell of the stack: (symbol, state, tree node). The top is the end.
-        stack = [(None, 0, None)]
+        # Each cell of the stack: (symbol, state, tree node, line). line is
+        # where the cell's first token is. The top is the end.
+        stack = [(None, 0, None, 0)]
         position = 0
         steps = []
         used = set()
@@ -502,7 +505,7 @@ class LRParser(Phase):
             state = stack[-1][1]
             token = tokens[position]
             terminal = terminal_of(token)
-            step = LRStep(len(steps) + 1, [(s, n) for s, n, _ in stack],
+            step = LRStep(len(steps) + 1, [(s, n) for s, n, _, _ in stack],
                           tokens[position:], "", (state, terminal))
             steps.append(step)
 
@@ -518,7 +521,7 @@ class LRParser(Phase):
 
             if action[0] == "shift":
                 target = action[1]
-                stack.append((terminal, target, TreeNode(terminal, token)))
+                stack.append((terminal, target, TreeNode(terminal, token), token.line))
                 step.pushed = [(terminal, target)]
                 step.action = f"shift {target}"
                 position += 1
@@ -527,14 +530,17 @@ class LRParser(Phase):
                 name, symbols = table.aug.productions[number]
                 count = len(symbols)
                 if count:                      # pop one cell per symbol of β
-                    children = [node for _, _, node in stack[-count:]]
+                    line = stack[-count][3]    # where the first popped cell starts
+                    children = [node for _, _, node, _ in stack[-count:]]
                     del stack[-count:]
                 else:                          # A → ε pops nothing
+                    line = token.line          # it is used just before the next token
                     children = [TreeNode(EPSILON)]
                 top = stack[-1][1]
                 target = table.goto[(top, name)]
                 used.add((top, name))
-                stack.append((name, target, TreeNode(name, None, children)))
+                stack.append((name, target, TreeNode(name, None, children), line))
+                step.line = line
                 step.popped = count
                 step.pushed = [(name, target)]
                 step.action = f"reduce by r{number}: {table.aug.text(number)}"
@@ -592,6 +598,32 @@ def parse_text(text, table):
     if errors.has_errors():
         return LRResult(False, [], error=errors.errors[0]), errors
     return LRParser(errors, table).run(tokens), errors
+
+
+def sample_grammar(source):
+    """The part of the complete grammar (ORIGINAL_GRAMMAR) that one program
+    uses: only the alternatives the LALR(1) parser reduced by, in the order of
+    the grammar. Returns (grammar, lines):
+      grammar  a dict like the one parse_grammar gives
+      lines    (rule, symbols as a tuple) -> the first line of the program
+               where that production was used
+    None when the program has a mistake, because then it does not parse."""
+    table = classlang_tables()["LALR(1)"]        # 0 conflicts, the fewest states
+    run, _ = parse_text(source, table)
+    if not run.accepted:
+        return None
+    first_line = {}                              # production number -> its first line
+    for step in run.steps:
+        match = re.match(r"reduce by r(\d+)", step.action)
+        if match:
+            number = int(match.group(1))
+            first_line[number] = min(step.line, first_line.get(number, step.line))
+    grammar, lines = {}, {}
+    for number, (name, symbols) in enumerate(table.aug.productions):
+        if number in first_line:                 # r0 (S' → Program) is never reduced: accept
+            grammar.setdefault(name, []).append(list(symbols))
+            lines[(name, tuple(symbols))] = first_line[number]
+    return grammar, lines
 
 
 def expression_terminals():

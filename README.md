@@ -126,13 +126,14 @@ python -m unittest discover tests
 | `tests/test_parser.py` | 51 | precedence, expressions, statements, syntax errors and going on after an error |
 | `tests/test_errors.py` | 2 | the `^` under the right column, and the order of the messages |
 | `tests/test_grammar.py` | 19 | left recursion, left factoring, FIRST and FOLLOW sets |
-| `tests/test_ll1.py` | 13 | the LL(1) table, the stack parser and its errors |
+| `tests/test_ll1.py` | 11 | the LL(1) table, the stack parser and its errors |
 | `tests/test_lr.py` | 27 | LR(0), SLR(1), CLR(1) and LALR(1) tables, conflicts and the shift-reduce parser |
-| `tests/test_op_precedence.py` | 11 | operator precedence relations, precedence functions and the stack method |
+| `tests/test_op_precedence.py` | 14 | operator precedence relations, precedence functions and the stack method |
+| `tests/test_sample_grammar.py` | 7 | the grammar of each of the 10 samples: only rules of the complete grammar, the first line where each production was used, and the recursive descent steps run on it |
 | `tests/test_sdd.py` | 10 | the SDD examples of the notes (3 * 5 + 4 = 19, 101.101 = 5.625), annotated trees of a program and the S- / L-attributed checker |
 | `tests/test_symbol_table.py` | 14 | the chained symbol tables: lookup through parents, scopes, entries and used lines |
 | `tests/test_semantic.py` | 68 | every semantic error and warning, return paths, empty variables, types on expressions, SDD and 500 changed programs |
-| **Total** | **259** | |
+| **Total** | **277** | |
 
 The tests also check that all ten samples pass every phase without errors.
 
