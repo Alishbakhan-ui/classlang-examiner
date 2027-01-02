@@ -42,7 +42,7 @@ The full language is described in [SPEC.md](SPEC.md).
 | 5 | Optimizer | Makes the intermediate code shorter and faster |
 | 6 | Target Code | Produces Python code that can be run |
 
-All phases share one error handler (compiler/errors.py), which collects the errors so one run can show several mistakes, and a symbol table that stores the declared names and their types.
+All phases share one error handler (compiler/errors.py), which collects the errors so one run can show several mistakes, and a symbol table that stores the declared names and their types. In the dashboard, the Lexical, Parser and Semantic tabs each end with a Symbol table and an Errors view, in one format for every phase. The symbol table always has the columns Name | Type | Scope | Kind | Line, and each phase fills more of them (compiler/phase_tables.py). Each Errors view shows only that phase's errors as No | Error type | Line:Col | Code | Message: the Code cell marks the wrong characters, and a "Fix:" hint sits under each message (compiler/error_types.py).
 
 ## Teacher-style errors
 
@@ -133,7 +133,8 @@ python -m unittest discover tests
 | `tests/test_sdd.py` | 10 | the SDD examples of the notes (3 * 5 + 4 = 19, 101.101 = 5.625), annotated trees of a program and the S- / L-attributed checker |
 | `tests/test_symbol_table.py` | 14 | the chained symbol tables: lookup through parents, scopes, entries and used lines |
 | `tests/test_semantic.py` | 68 | every semantic error and warning, return paths, empty variables, types on expressions, SDD and 500 changed programs |
-| **Total** | **277** | |
+| `tests/test_phase_tables.py` | 18 | the symbol table after each phase (name and line, then type and kind, then scope), each error only in its own phase, the Code cell (wrong part marked, comment left out), and an error type and a hint for every message |
+| **Total** | **295** | |
 
 The tests also check that all ten samples pass every phase without errors.
 

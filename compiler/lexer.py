@@ -47,11 +47,6 @@ BAD_CHARACTERS = {
     '"': "Text goes between backticks, like `Ali`",
     "'": "Text goes between backticks, like `Ali`",
 }
-
-
-# ===========================================================================
-# The DFA
-# ===========================================================================
 # The states. Each one: id -> the name the DFA tab shows. The ids are only
 # used inside the program; the names are what a student sees.
 STATE_NAMES = {
@@ -191,6 +186,33 @@ DEAD_MESSAGES = {
     "TEXT_OPEN": "Text started but never closed with a backtick",
 }
 
+# A short "how to fix" hint for each lexical error (the Lexical > Errors tab).
+# The key is the message the tokenizer gives, so each hint sits next to it.
+UNCLOSED_NOTE = "Note opened with `@@` but never closed"
+FIX_HINTS = {
+    DEAD_MESSAGES["POINT"]: "A number cannot end with a point: write 3.0",
+    DEAD_MESSAGES["TEXT_OPEN"]: "Text must end with ` on the same line",
+    UNCLOSED_NOTE: "Close the note with @@, or use one @ for a one-line note",
+    BAD_CHARACTERS[";"]: "Write $ instead of ;",
+    BAD_CHARACTERS["{"]: "Write [ and ] around a block, not { and }",   # the same for }
+    BAD_CHARACTERS["+"]: "Write ++ to add",
+    BAD_CHARACTERS["-"]: "Write -- to subtract",
+    BAD_CHARACTERS["*"]: "Write ** to multiply",
+    BAD_CHARACTERS["/"]: "Write // to divide",
+    BAD_CHARACTERS["%"]: "Write %% for the remainder",
+    BAD_CHARACTERS["^"]: "Write ^^ for a power",
+    BAD_CHARACTERS["="]: "Write := to store a value, or ?= to compare",
+    BAD_CHARACTERS["?"]: "Write ?= ?! ?< ?> ?<= or ?>=",
+    BAD_CHARACTERS[","]: "Write : between the items",
+    BAD_CHARACTERS['"']: "Put text between backticks: `Ali`",    # the same for '
+}
+OTHER_HINT = "Remove this character, or put it inside a text: `...`"
+
+
+def fix_hint(message):
+    """The "how to fix" hint of one lexical error message."""
+    return FIX_HINTS.get(message, OTHER_HINT)
+
 
 def fits(char_class, char, lexeme):
     """Does the character belong to the class? char is "" at the end of the
@@ -327,8 +349,7 @@ class Lexer(Phase):
         # Two @ : look for the closing @@, starting after the opening one.
         closing = self.source.find("@@", self.pos + 2)
         if closing == -1:
-            self.errors.error(self.name, self.line, self.col,
-                              "Note opened with `@@` but never closed")
+            self.errors.error(self.name, self.line, self.col, UNCLOSED_NOTE)
             # Skip only this line, so the lines below are still checked.
             self.advance(self.end_of_line() - self.pos)
         else:

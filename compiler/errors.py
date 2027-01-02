@@ -32,6 +32,40 @@ class CompilerMessage:
         return f"[{self.phase}] Line {self.line}, Col {self.col}: {kind}{self.message}"
 
 
+def comment_start(code):
+    """Where a comment (@ or @@) starts in a line of code, or the length of
+    the line when it has none. An @ inside a text (between backticks) is not
+    a comment."""
+    in_text = False
+    for index, char in enumerate(code):
+        if char == "`":
+            in_text = not in_text                # a backtick opens or closes a text
+        elif char == "@" and not in_text:
+            return index
+    return len(code)
+
+
+def wrong_end(code, start):
+    """Where the wrong characters that begin at index start end: after a whole
+    name or number, a whole text, or a group of symbols. It is start itself
+    when there is nothing there (a space or the end of the line): then
+    something is missing at that place."""
+    if start >= len(code) or code[start].isspace():
+        return start
+    end = start + 1
+    if code[start].isalnum() or code[start] == "_":          # a name or a number
+        while end < len(code) and (code[end].isalnum() or code[end] in "_."):
+            end += 1
+    elif code[start] == "`":                                 # a text: up to its closing `
+        closing = code.find("`", end)
+        end = len(code) if closing == -1 else closing + 1
+    else:                                                    # symbols, like ; or ?<
+        while (end < len(code) and not code[end].isspace() and not code[end].isalnum()
+               and code[end] not in "_`@"):
+            end += 1
+    return end
+
+
 class ErrorHandler:
     """Collects the errors and warnings from all phases."""
 
@@ -60,6 +94,29 @@ class ErrorHandler:
         """All errors and warnings together, sorted by line, then by column."""
         return sorted(self.errors + self.warnings,
                       key=lambda message: (message.line, message.col))
+
+    def of_phase(self, phase):
+        """Only the errors and warnings of one phase (e.g. "Tokenizer"), sorted
+        by line, then by column. Each phase's Errors tab shows these."""
+        return [message for message in self.sorted_messages() if message.phase == phase]
+
+    def code_parts(self, message):
+        """The line of code of a message in three parts: (before the mistake,
+        the wrong characters, after them), for the Code cell of an Errors table.
+        A comment at the end (@ ...) and the spaces at the start are left out.
+        The wrong part is "" when something is missing there, like a $.
+        None when the message has no line of code."""
+        if not 1 <= message.line <= len(self.source_lines):
+            return None
+        code = self.source_lines[message.line - 1]
+        start = message.col - 1                  # the index of the first wrong character
+        end = wrong_end(code, start)
+        cut = comment_start(code)
+        if start < cut:                          # (a mistake inside the comment keeps it)
+            code = code[:cut].rstrip()           # only the code, not the comment
+        start, end = min(start, len(code)), min(end, len(code))
+        indent = min(len(code) - len(code.lstrip()), start)   # the spaces at the start
+        return code[indent:start], code[start:end], code[end:]
 
     def format_message(self, message):
         """One message as text, with the line of code and a ^ below it."""

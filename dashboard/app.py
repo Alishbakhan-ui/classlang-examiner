@@ -39,6 +39,9 @@ from compiler.lexer import (ACCEPTING, DEAD, END_CLASS, STATE_NAMES, TRANSITIONS
 from compiler.dfa import TOKEN_GROUPS, build_trie, edge_counts, trie_pairs   # Step 2B
 from compiler.ll1 import LL1Parser, input_text, show_token, stack_text
 from compiler.parser import Parser
+from compiler.phase_tables import (lexical_rows, parser_rows, semantic_rows,   # the symbol
+                                   scope_chains)                                # table, phase by phase
+from compiler.error_types import type_and_fix   # the error type and fix of a message
 from compiler import lr                       # Step 3C: the LR parsers
 from compiler import op_precedence as op      # Step 3C: operator precedence
 from compiler.semantic import (CATEGORIES, SDD_NOTE, SDD_RULES, SemanticAnalyzer,   # Step 4
@@ -428,16 +431,38 @@ CSS = """
 .grid td.warn, .grid td.result.warn { color: var(--amber); font-weight: 600; }
 .grid td.result.pass { color: var(--green); }
 .checks td.code { white-space: normal; }
-.symtable { margin: 0.75rem 0 0 calc(var(--depth) * 1rem); border: 1px solid var(--border);
-            border-left: 3px solid var(--accent); border-radius: var(--radius); background: var(--panel); }
-.symhead { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; align-items: baseline;
-           padding: 0.5rem 0.75rem 0; }
-.symhead b { font-weight: 600; }
-.symhead span { color: var(--muted); font-size: var(--small); }
-.symtable .chain { color: var(--muted); font-size: var(--small); padding: 0 0.75rem 0.375rem; }
-.symtable .hint { padding: 0 0.75rem 0.5rem; }
 .wide { overflow-x: auto; }
-.symtable .grid th, .symtable .grid td, .checks td:not(.code), .checks th { white-space: nowrap; }
+.checks td:not(.code), .checks th { white-space: nowrap; }
+/* The symbol table and the errors of each phase: one format in every phase.
+   table-layout: fixed gives every column the width set in the table's
+   colgroup, so the columns are just as wide in every phase tab. */
+.phasetable { table-layout: fixed; }
+/* A grid: a line around every cell, so it is clear what belongs where */
+.phasetable th, .phasetable td { padding: 0.375rem; border: 1px solid var(--border); }
+.phasetable th { white-space: nowrap; color: var(--text);      /* headings on one line */
+                 box-shadow: inset 0 -1px var(--border); }     /* its line stays when it sticks */
+.phasetable td { vertical-align: top; overflow-wrap: break-word; }   /* long text wraps in its cell */
+.phasetable .code { white-space: normal; }
+.phasetable .mid { text-align: center; }                       /* No, Line, Line:Col */
+.phasetable td.mid { color: var(--muted); }
+.phasetable .none { color: var(--muted); }
+/* a dotted line under a name: the mouse on it shows where it is used */
+.phasetable .name { text-decoration: underline dotted var(--muted); text-underline-offset: 0.2em;
+                    cursor: help; }
+.hint.after { margin-top: 0.5rem; }
+.hint.chains { font-family: var(--mono); }
+/* The Errors table: red for an error, amber for a warning */
+.phasetable td.type { font-weight: 600; }
+.phasetable tr.warning td.type { color: var(--amber); }
+.phasetable tr.error .text { color: var(--red); }
+.phasetable tr.warning .text { color: var(--amber); }
+.phasetable .fix { display: block; color: var(--muted); }   /* "Fix: ..." under the message */
+/* the Code cell: the line of code, wrapped inside its cell when it is long */
+.phasetable td.source { white-space: pre-wrap; overflow-wrap: anywhere; }
+.phasetable mark.wrong { color: var(--red); background: var(--red-bg); font-weight: 700;
+                         border-radius: 2px; box-shadow: 0 0 0 1px var(--red); }
+.phasetable tr.warning mark.wrong { color: var(--amber); background: var(--amber-bg);
+                                    box-shadow: 0 0 0 1px var(--amber); }
 .outline .attr { color: var(--muted); font-family: var(--mono); font-size: var(--small); }
 .legend .attrkey { background: none; border: 1px dashed var(--muted); }
 
@@ -805,7 +830,7 @@ div[class*="st-key-"][class*="-setup"] [data-testid="stTextInput"] input { font-
 
 /* Code and numbers: every digit equally wide, and a zero that is not an O */
 .grid, .issue pre, .screen, .counts, .statusbar, textarea, .mtable, .rules, .stepcard, .count,
-.pseudo, .outline, .symhead {
+.pseudo, .outline, .hint.chains {
     font-variant-numeric: tabular-nums slashed-zero; }
 [data-testid="stGraphVizChart"], [data-testid="stTabPanel"], .screen, .st-key-files,
 .scrollbox, .trace, .rules, .outline, .pseudo .code, .wide {
@@ -1030,7 +1055,8 @@ def title_bar(name, note=""):
 
 
 def phase_list(result):
-    """The six phases, each with a coloured dot and its status in words."""
+    """The six phases, each with a coloured dot and its status in words,
+    e.g. "Passed · 0 errors"."""
     rows = ""
     for name, phase in PHASES:
         if phase is None:
@@ -1043,9 +1069,10 @@ def phase_list(result):
             # count the errors that this phase reported
             count = sum(e.phase == phase.name for e in result["errors"].errors)
             if count == 0:
-                css_class, status = "passed", "Passed"
+                css_class, word = "passed", "Passed"
             else:
-                css_class, status = "errors", plural(count, "error")
+                css_class, word = "errors", "Failed"
+            status = f"{word} · {plural(count, 'error')}"
         rows += f'<div class="phase {css_class}"><i></i>{name}<span>{status}</span></div>'
     return f'<div class="phases">{rows}</div>'
 
@@ -1932,8 +1959,10 @@ def lazy_tabs(names, key):
     return st.tabs(names, key=key, on_change="rerun")
 
 
-OUTPUT_TABS = ["Lexical", "Parser", "Semantic", "Errors", "Symbol Table",
-               "Intermediate Code", "Optimizer", "Target Code", "Reference"]
+# The symbol table and the errors are not tabs of their own: like in the
+# compiler diagram, they belong to every phase, so each phase tab has them.
+OUTPUT_TABS = ["Lexical", "Parser", "Semantic", "Intermediate Code", "Optimizer",
+               "Target Code", "Reference"]
 COMING_STEPS = {"Intermediate Code": 5, "Optimizer": 6, "Target Code": 7}   # not built yet
 
 
@@ -1950,29 +1979,10 @@ def output_tabs(result):
                 parser_tabs(result)
             elif name == "Semantic":
                 semantic_tabs(result)          # Step 4: the semantic analyzer
-            elif name == "Errors":
-                errors_tab(result)
-            elif name == "Symbol Table":
-                symbol_table_tab(result)       # Step 4: the chained symbol tables
             elif name in COMING_STEPS:         # the phases that are not built yet
                 st.html(empty_box(name, f"Coming in Step {COMING_STEPS[name]}"))
             else:
                 reference_tab()
-
-
-def errors_tab(result):
-    """The Errors tab: every message of every phase, or a quiet box."""
-    if result is None:
-        st.html(empty_box("Not checked yet", "Press Compile to look for errors."))
-        return
-    errors = result["errors"]
-    messages = errors.sorted_messages()
-    if messages:
-        st.html("".join(issue_box(errors, message) for message in messages)
-                + f'<div class="count">{errors.summary()}</div>')
-    else:
-        st.html(empty_box("No errors", "The tokenizer, the parser and the semantic "
-                                       "analyzer found no mistakes."))
 
 
 def reference_tab():
@@ -1992,16 +2002,29 @@ def reference_tab():
     st.html(html_table(["Type", "Used for", "Symbols"], operator_rows(), code_columns=(2,)))
 
 
+PARSER_PARTS = ["Top-down", "Bottom-up", "Symbol table", "Errors"]
+
+
 def parser_tabs(result):
-    """The Parser tab: a switch between the top-down parsers (Step 3B) and the
-    bottom-up parsers (Step 3C), then the sub-tabs of the one chosen."""
-    family = st.segmented_control("Parsers", ["Top-down", "Bottom-up"], default="Top-down",
-                                  required=True, key="parser_family",
-                                  label_visibility="collapsed")
-    if family == "Top-down":
+    """The Parser tab: a switch between the top-down parsers (Step 3B), the
+    bottom-up parsers (Step 3C), and the symbol table and errors of the parser."""
+    part = st.segmented_control("Parsers", PARSER_PARTS, default="Top-down",
+                                required=True, key="parser_family",
+                                label_visibility="collapsed")
+    if part == "Top-down":
         top_down_tabs(result)
-    else:
+    elif part == "Bottom-up":
         bottom_up_tabs(result)
+    elif result is None:                       # the last two need a compiled program
+        st.html(empty_box("Nothing to show yet", "Press Compile to parse the program."))
+    elif part == "Symbol table":
+        st.html('<p class="hint">The symbol table after the parser: the same names, and '
+                'what each declaration in the syntax tree says about them.</p>')
+        parser_symbols(result)
+    else:
+        st.html('<p class="hint">Only the errors of the parser: tokens in the wrong order '
+                'or missing. The Console shows the errors of every phase together.</p>')
+        phase_errors(result, Parser.name, "syntax")
 
 
 TOP_DOWN_TABS = ["Recursive Descent", "Grammar", "FIRST / FOLLOW", "LL(1) Table",
@@ -3291,7 +3314,7 @@ def return_type_banner():
 # 4d. The Lexical tab (Step 2B): the tokenizer's DFA, token by token
 # ---------------------------------------------------------------------------
 LEXICAL_TABS = ["Tokens", "Token DFA", "Line-by-line DFA", "Whole-code DFA",
-                "Prefix-trie DFA", "General DFA"]
+                "Prefix-trie DFA", "General DFA", "Symbol table", "Errors"]
 # The one line under each sub-tab that says what it shows
 LEXICAL_HINTS = {
     "Tokens": "Every token of the program. Choose one in the menu to watch the DFA read it.",
@@ -3305,6 +3328,10 @@ LEXICAL_HINTS = {
                        "lexemes that start the same share their first states.",
     "General DFA": "The tokenizer DFA in short form, as in SPEC.md: the + path stands for "
                    "- * / % and ^ as well.",
+    "Symbol table": "The symbol table starts here: every name the tokenizer found, and "
+                    "the line where it is first seen.",
+    "Errors": "Only the errors of the tokenizer: characters that do not make a token. "
+              "The Console shows the errors of every phase together.",
 }
 PLAY_SECONDS = 0.7              # Play moves one step every 0.7 seconds
 LEXICAL_KEYS = ["tokdfa_pick", "tokdfa_step", "tokdfa_playing",
@@ -3337,6 +3364,10 @@ def lexical_tabs(result):
                     st.html(empty_box("Nothing to show yet", "Press Compile to tokenize the program."))
                 elif name == "Tokens":
                     tokens_tab(result)
+                elif name == "Symbol table":
+                    lexical_symbols(result)
+                elif name == "Errors":
+                    phase_errors(result, Lexer.name, "lexical")
                 elif not result["traces"]:
                     st.html(empty_box("No tokens", "The program is empty."))
                 elif name == "Token DFA":
@@ -3734,7 +3765,8 @@ def general_dfa():
 # ---------------------------------------------------------------------------
 # 4e. The Semantic and Symbol Table tabs (Step 4)
 # ---------------------------------------------------------------------------
-SEMANTIC_TABS = ["Summary", "Check Matrix", "Errors", "Type Trace", "SDD", "Annotated Tree"]
+SEMANTIC_TABS = ["Summary", "Check Matrix", "Type Trace", "SDD", "Annotated Tree",
+                 "Symbol table", "Errors"]
 SEMANTIC_HINTS = {
     "Summary": "Did the program pass the semantic check? The table counts the checks "
                "of each kind that passed, failed or gave a warning.",
@@ -3748,6 +3780,8 @@ SEMANTIC_HINTS = {
            "each), and a checker for S- and L-attributed rules.",
     "Annotated Tree": "The 4 steps of the notes: the grammar, the SDD, the parse tree, and "
                       "the annotated parse tree with every attribute written at its node.",
+    "Symbol table": "Every name with its scope. A name is looked up in its own scope first, "
+                    "then in the scope around it, and so on up to Global.",
 }
 SEMANTIC_KEYS = ["sdd_part", "checks_show", "checks_category", "trace_line", "ann_expr"]
 RESULT_WORDS = {"PASS": "Passed", "FAIL": "Failed", "WARN": "Warning"}
@@ -3756,7 +3790,7 @@ SKIPPED_TEXT = ("The tokenizer or the parser found errors. Fix them first: the m
 
 
 def semantic_tabs(result):
-    """The Semantic tab and its six sub-tabs. Only the open one is built."""
+    """The Semantic tab and its seven sub-tabs. Only the open one is built."""
     with st.container(key="semantic-tabs"):
         tabs = lazy_tabs(SEMANTIC_TABS, "semantic_tab")
         for tab, name in zip(tabs, SEMANTIC_TABS):
@@ -3776,10 +3810,12 @@ def semantic_tabs(result):
                     semantic_summary(result["semantic"])
                 elif name == "Check Matrix":
                     check_matrix_tab(result["semantic"])
-                elif name == "Errors":
-                    semantic_errors_tab(result)
                 elif name == "Type Trace":
                     type_trace_tab(result["semantic"])
+                elif name == "Symbol table":
+                    semantic_symbols(result["semantic"])
+                else:
+                    phase_errors(result, SemanticAnalyzer.name, "semantic")
 
 
 def verdict_banner(semantic):
@@ -3838,18 +3874,6 @@ def check_matrix_tab(semantic):
     st.html('<div class="scrollbox" tabindex="0"><table class="grid checks"><thead><tr>'
             '<th>Category</th><th>Result</th><th class="num">Line</th><th>Detail</th></tr></thead>'
             f'<tbody>{rows}</tbody></table></div>')
-
-
-def semantic_errors_tab(result):
-    """The semantic errors and warnings, each with its line of code and the ^."""
-    semantic, errors = result["semantic"], result["errors"]
-    messages = sorted(semantic.messages, key=lambda m: (m.line, m.col))
-    if not messages:
-        st.html(empty_box("No semantic errors", "Every name, type, call and answer is right."))
-        return
-    st.html("".join(issue_box(errors, message) for message in messages)
-            + f'<div class="count">{plural(len(semantic.errors), "error")}, '
-              f'{plural(len(semantic.warnings), "warning")}</div>')
 
 
 def type_trace_tab(semantic):
@@ -4070,44 +4094,118 @@ def sl_card():
 
 
 
-def symbol_table_tab(result):
-    """Every symbol table of the program, Global first. Each table is moved in
-    a little more than its parent, so the chain can be seen."""
-    if result is None:
-        st.html(empty_box("No symbol tables yet", "Press Compile to fill them."))
+# ----- The symbol table and the errors of each phase -------------------------
+# In the compiler diagram the symbol table and the error handler are joined to
+# every phase. So each phase tab ends with them. Both tables have one format,
+# the same in every phase: the same columns, with the same widths.
+NONE_YET = '<span class="none">—</span>'      # a cell this phase does not know yet
+# (heading, width in % of the table). "mid" marks a centred number column.
+SYMBOL_COLUMNS = [("Name", 20), ("Type", 16), ("Scope", 23), ("Kind", 31), ("Line", 10, "mid")]
+# No Phase column: every row of a phase's Errors table is from that phase.
+ERROR_COLUMNS = [("No", 7, "mid"), ("Error type", 17), ("Line:Col", 14, "mid"), ("Code", 28),
+                 ("Message", 34)]
+
+
+def table_start(columns):
+    """The start of a phase table: the width of each column (<col>), then the
+    heading row. table-layout: fixed keeps these widths in every phase."""
+    widths = "".join(f'<col style="width: {column[1]}%">' for column in columns)
+    cells = "".join(f'<th class="{column[2] if len(column) > 2 else ""}">{column[0]}</th>'
+                    for column in columns)
+    return (f'<div class="wide"><table class="grid phasetable"><colgroup>{widths}</colgroup>'
+            f'<thead><tr>{cells}</tr></thead>')
+
+
+def cell(value):
+    """The text of one cell, or — when this phase does not know it yet."""
+    return NONE_YET if value is None else escape(value)
+
+
+def symbol_table(rows, hover, note, chains=None):
+    """One symbol table: Name | Type | Scope | Kind | Line. hover names the
+    lines shown when the mouse is on a name, note says what this phase adds,
+    and chains are the scope chains (only the semantic analyzer knows them)."""
+    if not rows:
+        st.html(empty_box("No names", "The program has no names yet."))
         return
-    semantic = result["semantic"]
-    if semantic.skipped:
-        st.html(empty_box("No symbol tables", SKIPPED_TEXT))
+    body = ""
+    for row in rows:
+        lines = f"{hover}: {', '.join(map(str, row.lines))}" if row.lines else "Never used"
+        body += (f'<tr><td><span class="code name" title="{lines}">{escape(row.name)}</span></td>'
+                 f'<td class="code">{cell(row.type)}</td><td>{cell(row.scope)}</td>'
+                 f'<td>{cell(row.kind)}</td><td class="mid">{row.line}</td></tr>')
+    after = f'<p class="hint after">{note}</p>'
+    if chains:                              # one line for each innermost scope
+        label = "Scope chain" if len(chains) == 1 else "Scope chains"
+        after += f'<p class="hint chains">{label}: {"<br>".join(escape(c) for c in chains)}</p>'
+    after += ('<p class="hint">— = not known yet in this phase. '
+              'Hover a name to see the lines where it is used.</p>')
+    st.html(f'<div class="count">{plural(len(rows), "row")}</div>'
+            + table_start(SYMBOL_COLUMNS) + f'<tbody>{body}</tbody></table></div>' + after)
+
+
+def lexical_symbols(result):
+    """The symbol table after the tokenizer: only Name and Line (first seen)."""
+    symbol_table(lexical_rows(result["tokens"]), "Appears on lines",
+                 "The tokenizer finds every name and where it is first seen. "
+                 "The parser adds type and kind.")
+
+
+def parser_symbols(result):
+    """The symbol table after the parser: + Type and Kind of each declaration."""
+    symbol_table(parser_rows(result["tokens"], result["tree"]), "Appears on lines",
+                 "The parser adds type and kind. The semantic analyzer adds scope and "
+                 "checks them.")
+
+
+def semantic_symbols(semantic):
+    """The symbol table after the semantic analyzer: + Scope, in one flat
+    table. A name declared in two scopes is two rows."""
+    symbol_table(semantic_rows(semantic.scopes), "Used on lines",
+                 "The semantic analyzer adds the scope and checks every name, type and kind.",
+                 scope_chains(semantic.scopes))
+
+
+def code_cell(errors, message):
+    """The Code cell: the line of code, with the wrong characters marked.
+    When something is missing (like a $), the mark is an empty box there."""
+    parts = errors.code_parts(message)
+    if parts is None:                              # no line of code for this message
+        return NONE_YET
+    before, wrong, after = parts
+    mark = escape(wrong) if wrong else "&nbsp;"    # &nbsp;: a space that keeps its box
+    return f'{escape(before)}<mark class="wrong">{mark}</mark>{escape(after)}'
+
+
+def error_row(errors, number, message):
+    """One row for one message: No | Error type | Line:Col | Code | Message,
+    with "Fix: ..." as a second line of the message."""
+    kind = "warning" if message.is_warning else "error"
+    error_type, fix = type_and_fix(message)
+    return (f'<tr class="{kind}"><td class="mid">{number}</td>'
+            f'<td class="type">{escape(error_type)}</td>'
+            f'<td class="mid">{message.line}:{message.col}</td>'
+            f'<td class="code source">{code_cell(errors, message)}</td>'
+            f'<td><span class="text">{escape(message.message)}</span>'
+            f'<span class="fix">Fix: {escape(fix)}</span></td></tr>')
+
+
+def phase_errors(result, phase, word):
+    """The Errors sub-tab of one phase: only its own errors (and warnings)."""
+    errors = result["errors"]
+    messages = errors.of_phase(phase)
+    if not messages:
+        st.html(empty_box(f"No {word} errors", f"The {phase} phase found no mistakes."))
         return
-    tables = semantic.scopes.tables
-    names = sum(len(table.symbols) for table in tables)
-    html = ('<p class="hint">One table for each scope. A name is looked up in its own table '
-            'first, then in the parent, and so on up to Global.</p>'
-            f'<div class="count">{plural(len(tables), "table")} · {plural(names, "name")}</div>')
-    for table in tables:
-        parent = table.parent.name if table.parent else "none"
-        chain = " › ".join(escape(name) for name in table.chain())
-        html += (f'<div class="symtable" style="--depth: {min(table.depth(), 4)}">'
-                 f'<div class="symhead"><b>Table {table.id}: {escape(table.name)}</b>'
-                 f'<span>{table.kind} · parent: {escape(parent)}</span></div>'
-                 f'<div class="chain">{chain}</div>')
-        if table.symbols:
-            rows = "".join(
-                f'<tr><td class="num">{s.id}</td><td class="code">{escape(s.name)}</td>'
-                f'<td>{s.kind}</td><td class="code">{escape(s.type_text())}</td>'
-                f'<td class="num">{s.line}:{s.col}</td><td class="code">{escape(s.details())}</td>'
-                f'<td>{"yes" if s.has_value else "no"}</td>'
-                f'<td>{", ".join(map(str, s.used_on)) or "never"}</td></tr>'
-                for s in table.symbols.values())
-            html += ('<div class="wide"><table class="grid"><thead><tr><th class="num">Id</th>'
-                     '<th>Name</th><th>Kind</th><th>Type</th><th class="num">Declared</th>'
-                     '<th>Size / inputs</th><th>Value</th><th>Used on lines</th></tr></thead>'
-                     f'<tbody>{rows}</tbody></table></div>')
-        else:
-            html += '<p class="hint">No names are declared here.</p>'
-        html += "</div>"
-    st.html(html)
+    # enumerate(..., 1) numbers the rows 1, 2, 3 ...
+    rows = "".join(error_row(errors, number, message)
+                   for number, message in enumerate(messages, 1))
+    found = sum(not m.is_warning for m in messages)
+    count = plural(found, f"{word} error")
+    if len(messages) > found:                # the semantic analyzer also gives warnings
+        count += f", {plural(len(messages) - found, 'warning')}"
+    st.html(f'<div class="count">{count}</div>' + table_start(ERROR_COLUMNS)
+            + f'<tbody>{rows}</tbody></table></div>')
 
 
 def toggle_focus():
